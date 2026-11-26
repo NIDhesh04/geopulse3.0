@@ -1,0 +1,278 @@
+/* ==========================================================================
+   GeoPulse Design Token System
+   Themes: dark (Control Room Default), light (Daylight Ops & Public Site),
+           driver-night (High-Contrast OLED 3 a.m. In-Cab Driver Mode)
+   Zero external fonts or remote assets. WCAG AA+ verified pairings.
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 60% Neutral Canvas & 30% Structural Surfaces */
+  --gp-bg-canvas: #090d14;
+  --gp-bg-surface: #101622;
+  --gp-bg-elevated: #161f2e;
+  --gp-bg-subtle: #1c273a;
+  --gp-bg-overlay: rgba(9, 13, 20, 0.86);
+  --gp-bg-glass: rgba(16, 22, 34, 0.88);
+
+  /* Borders & Hairlines */
+  --gp-border-subtle: #1d293d;
+  --gp-border-default: #28364f;
+  --gp-border-strong: #3b4f73;
+
+  /* Typography Ink (Dark mode optical clarity) */
+  --gp-text-primary: #eef2f7;
+  --gp-text-secondary: #a2b1c6;
+  --gp-text-muted: #74859e;
+  --gp-text-inverse: #090d14;
+
+  /* 10% High-Intent Operational Accents */
+  --gp-accent: #0ea5e9;
+  --gp-accent-hover: #38bdf8;
+  --gp-accent-soft: rgba(14, 165, 233, 0.14);
+  --gp-accent-border: rgba(14, 165, 233, 0.38);
+
+  /* Semantic Telemetry & Signal States (Always paired with text/icon) */
+  --gp-success: #10b981;
+  --gp-success-soft: rgba(16, 185, 129, 0.14);
+  --gp-success-border: rgba(16, 185, 129, 0.36);
+
+  --gp-warning: #f59e0b;
+  --gp-warning-soft: rgba(245, 158, 11, 0.14);
+  --gp-warning-border: rgba(245, 158, 11, 0.38);
+
+  --gp-danger: #ef4444;
+  --gp-danger-soft: rgba(239, 68, 68, 0.15);
+  --gp-danger-border: rgba(239, 68, 68, 0.42);
+
+  --gp-info: #6366f1;
+  --gp-info-soft: rgba(99, 102, 241, 0.15);
+  --gp-info-border: rgba(99, 102, 241, 0.38);
+
+  /* Map & Corridor Palette */
+  --gp-map-bg: #070b11;
+  --gp-map-block: #111826;
+  --gp-map-block-stroke: #1c273b;
+  --gp-map-road-free: #2d4459;
+  --gp-map-road-moderate: #d97706;
+  --gp-map-road-heavy: #dc2626;
+  --gp-map-road-closed: #7f1d1d;
+  --gp-map-route-primary: #38bdf8;
+  --gp-map-route-glow: rgba(56, 189, 248, 0.32);
+  --gp-map-route-alt: #64748b;
+  --gp-map-corridor: #10b981;
+  --gp-map-ghost: #a855f7;
+  --gp-map-ambulance: #f8fafc;
+  --gp-map-hospital: #10b981;
+  --gp-map-pink-city: #3a2328;
+  --gp-map-cbd: #1a273c;
+  --gp-map-landmark: #523b2a;
+  --gp-map-hill: #121d1a;
+  --gp-map-water: #0c2c44;
+  --gp-map-park: #0e241b;
+  --gp-map-local-street: #162133;
+  --gp-map-rail: #475569;
+  --gp-map-wall: #b4695d;
+
+  /* Typography Stacks (100% local, zero remote fonts) */
+  --gp-font-display: 'Avenir Next', 'Segoe UI Variable Display', 'Segoe UI', 'Trebuchet MS', system-ui, sans-serif;
+  --gp-font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Helvetica Neue', -apple-system, BlinkMacSystemFont, sans-serif;
+  --gp-font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', 'Fira Code', ui-monospace, Menlo, Consolas, monospace;
+
+  /* Type Scale */
+  --gp-text-xs: 0.75rem;      /* 12px */
+  --gp-text-sm: 0.875rem;     /* 14px */
+  --gp-text-base: 0.9375rem;  /* 15px */
+  --gp-text-lg: 1.125rem;     /* 18px */
+  --gp-text-xl: 1.375rem;     /* 22px */
+  --gp-text-2xl: 1.75rem;     /* 28px */
+  --gp-text-hero: clamp(2.15rem, 3.8vw, 3.5rem);
+
+  /* Spacing System (4px base grid) */
+  --gp-space-1: 0.25rem;
+  --gp-space-2: 0.5rem;
+  --gp-space-3: 0.75rem;
+  --gp-space-4: 1rem;
+  --gp-space-5: 1.25rem;
+  --gp-space-6: 1.5rem;
+  --gp-space-8: 2rem;
+  --gp-space-12: 3rem;
+
+  /* Radius Scale (Strict nested geometry) */
+  --gp-radius-sm: 4px;
+  --gp-radius-md: 8px;
+  --gp-radius-lg: 12px;
+  --gp-radius-xl: 16px;
+
+  /* Single-Elevation Shadows */
+  --gp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --gp-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --gp-shadow-focus: 0 0 0 2px var(--gp-bg-canvas), 0 0 0 4px var(--gp-accent);
+
+  /* Motion Curves */
+  --gp-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --gp-dur-fast: 140ms;
+  --gp-dur-base: 200ms;
+}
+
+/* ==========================================================================
+   Light Theme — Daylight Control Room & Public Editorial Site
+   ========================================================================== */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --gp-bg-canvas: #f5f7fa;
+  --gp-bg-surface: #ffffff;
+  --gp-bg-elevated: #f8fafc;
+  --gp-bg-subtle: #edf1f7;
+  --gp-bg-overlay: rgba(245, 247, 250, 0.9);
+  --gp-bg-glass: rgba(255, 255, 255, 0.92);
+
+  --gp-border-subtle: #e2e8f0;
+  --gp-border-default: #cbd5e1;
+  --gp-border-strong: #94a3b8;
+
+  --gp-text-primary: #0f172a;
+  --gp-text-secondary: #475569;
+  --gp-text-muted: #64748b;
+  --gp-text-inverse: #ffffff;
+
+  --gp-accent: #0369a1;
+  --gp-accent-hover: #0284c7;
+  --gp-accent-soft: rgba(3, 105, 161, 0.1);
+  --gp-accent-border: rgba(3, 105, 161, 0.32);
+
+  --gp-success: #047857;
+  --gp-success-soft: rgba(4, 120, 87, 0.1);
+  --gp-success-border: rgba(4, 120, 87, 0.32);
+
+  --gp-warning: #b45309;
+  --gp-warning-soft: rgba(180, 83, 9, 0.11);
+  --gp-warning-border: rgba(180, 83, 9, 0.34);
+
+  --gp-danger: #b91c1c;
+  --gp-danger-soft: rgba(185, 28, 28, 0.1);
+  --gp-danger-border: rgba(185, 28, 28, 0.34);
+
+  --gp-info: #4338ca;
+  --gp-info-soft: rgba(67, 56, 202, 0.1);
+  --gp-info-border: rgba(67, 56, 202, 0.32);
+
+  --gp-map-bg: #eaeef4;
+  --gp-map-block: #dde4ee;
+  --gp-map-block-stroke: #cbd5e1;
+  --gp-map-road-free: #94a3b8;
+  --gp-map-road-moderate: #d97706;
+  --gp-map-road-heavy: #dc2626;
+  --gp-map-road-closed: #991b1b;
+  --gp-map-route-primary: #0284c7;
+  --gp-map-route-glow: rgba(2, 132, 199, 0.24);
+  --gp-map-route-alt: #64748b;
+  --gp-map-corridor: #059669;
+  --gp-map-ghost: #7c3aed;
+  --gp-map-ambulance: #0f172a;
+  --gp-map-hospital: #047857;
+  --gp-map-pink-city: #e6c6be;
+  --gp-map-cbd: #cfd9e8;
+  --gp-map-landmark: #d9b68c;
+  --gp-map-hill: #cfd9cf;
+  --gp-map-water: #a8d4f0;
+  --gp-map-park: #c5e0cc;
+  --gp-map-local-street: #d2dbe7;
+  --gp-map-rail: #64748b;
+  --gp-map-wall: #c46d5e;
+
+  --gp-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --gp-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.1);
+}
+
+/* ==========================================================================
+   Driver Night Theme — 3 a.m. High-Contrast OLED Cab Mode
+   Minimizes windshield glare while maximizing peripheral glance legibility.
+   ========================================================================== */
+[data-theme="driver-night"] {
+  color-scheme: dark;
+
+  --gp-bg-canvas: #000000;
+  --gp-bg-surface: #0a0c10;
+  --gp-bg-elevated: #12151c;
+  --gp-bg-subtle: #1a1f29;
+  --gp-bg-overlay: rgba(0, 0, 0, 0.94);
+  --gp-bg-glass: rgba(10, 12, 16, 0.95);
+
+  --gp-border-subtle: #262c38;
+  --gp-border-default: #3a4254;
+  --gp-border-strong: #64748b;
+
+  --gp-text-primary: #ffffff;
+  --gp-text-secondary: #e2e8f0;
+  --gp-text-muted: #a1a8b8;
+  --gp-text-inverse: #000000;
+
+  --gp-accent: #fbbf24;
+  --gp-accent-hover: #fcd34d;
+  --gp-accent-soft: rgba(251, 191, 36, 0.18);
+  --gp-accent-border: rgba(251, 191, 36, 0.55);
+
+  --gp-success: #22c55e;
+  --gp-success-soft: rgba(34, 197, 94, 0.2);
+  --gp-success-border: rgba(34, 197, 94, 0.55);
+
+  --gp-warning: #fbbf24;
+  --gp-warning-soft: rgba(251, 191, 36, 0.2);
+  --gp-warning-border: rgba(251, 191, 36, 0.55);
+
+  --gp-danger: #ff4d4d;
+  --gp-danger-soft: rgba(255, 77, 77, 0.22);
+  --gp-danger-border: rgba(255, 77, 77, 0.65);
+
+  --gp-info: #38bdf8;
+  --gp-info-soft: rgba(56, 189, 248, 0.2);
+  --gp-info-border: rgba(56, 189, 248, 0.55);
+
+  --gp-map-bg: #000000;
+  --gp-map-block: #0d1017;
+  --gp-map-block-stroke: #1f2633;
+  --gp-map-road-free: #334155;
+  --gp-map-road-moderate: #f59e0b;
+  --gp-map-road-heavy: #ff4d4d;
+  --gp-map-road-closed: #991b1b;
+  --gp-map-route-primary: #fbbf24;
+  --gp-map-route-glow: rgba(251, 191, 36, 0.35);
+  --gp-map-route-alt: #64748b;
+  --gp-map-corridor: #22c55e;
+  --gp-map-ghost: #c084fc;
+  --gp-map-ambulance: #ffffff;
+  --gp-map-hospital: #22c55e;
+  --gp-map-pink-city: #231417;
+  --gp-map-cbd: #121a29;
+  --gp-map-landmark: #3b2a19;
+  --gp-map-hill: #0a1410;
+  --gp-map-water: #061c2e;
+  --gp-map-park: #081a12;
+  --gp-map-local-street: #121824;
+  --gp-map-rail: #475569;
+  --gp-map-wall: #9c5145;
+
+  --gp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.8);
+  --gp-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.9);
+}
+
+/* Large text accessibility modifier for Driver / Cab mode */
+[data-large-text="true"] {
+  font-size: 118%;
+}
+
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

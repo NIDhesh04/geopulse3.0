@@ -1,0 +1,5 @@
+{
+  "name": "GeoPulse — Emergency Vehicle Routing & Signal Priority",
+  "description": "City-scale 3D emergency vehicle routing, traffic-signal preemption, and corridor operations platform for Jaipur.",
+  "requestFramePermissions": []
+}
