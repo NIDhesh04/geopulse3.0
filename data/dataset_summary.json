@@ -1,25 +1,31 @@
 {
-  "generatedAt": "2026-11-27T00:06:45.941Z",
+  "generatedAt": "2026-11-27T00:29:32.078Z",
   "city": "Jaipur",
-  "junctionCount": 120,
-  "directedRoadCount": 600,
-  "calendarDays": 36,
-  "trainDays": 24,
-  "valDays": 12,
+  "physicsModels": [
+    "7-day weekly demand curves (Monday–Sunday)",
+    "HCM rainfall capacity reduction + BPR travel-time function",
+    "Graph-topology OSM intersection density (no hardcoded hubs)",
+    "Webster intersection uniform + overflow delay formula"
+  ],
+  "junctionCount": 100,
+  "directedRoadCount": 360,
+  "calendarDays": 63,
+  "trainDays": 42,
+  "valDays": 21,
   "trafficDataset": {
     "path": "data/jaipur_synthetic_traffic.csv",
-    "totalRows": 518400,
-    "observedRows": 504127,
-    "trainObserved": 336071,
-    "valObserved": 168056,
-    "closureRows": 1278,
-    "missingRows": 12995
+    "totalRows": 544320,
+    "observedRows": 529352,
+    "trainObserved": 352836,
+    "valObserved": 176516,
+    "closureRows": 1343,
+    "missingRows": 13625
   },
   "junctionWaitDataset": {
     "path": "data/jaipur_synthetic_junction_waits.csv",
-    "totalRows": 103680,
-    "trainRows": 69120,
-    "valRows": 34560
+    "totalRows": 67200,
+    "trainRows": 48000,
+    "valRows": 19200
   },
-  "elapsedMs": 1648
+  "elapsedMs": 1605
 }

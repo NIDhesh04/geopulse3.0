@@ -1,17 +1,18 @@
 import trainedArtifact from '../../data/models/jaipur_seasonal_model.json' with { type: 'json' };
-import type {
-  DayType,
-  JunctionNode,
-  ModelMetadata,
-  RoadClass,
-  RoadSegment,
-  Season,
-  TurnManeuver,
-  WeatherCondition,
+import {
+  normalizeDayType,
+  type DayType,
+  type JunctionNode,
+  type ModelMetadata,
+  type RoadClass,
+  type RoadSegment,
+  type Season,
+  type TurnManeuver,
+  type WeatherCondition,
 } from '../types/domain.ts';
 
 /* ==========================================================================
-   Trained Jaipur Seasonal Travel-Time & Junction Movement Wait Model
+   Trained Jaipur 7-Day BPR/Webster Seasonal Travel-Time & Movement-Wait Model
    --------------------------------------------------------------------------
    Loads trained parameters & chronological validation metrics from:
      data/models/jaipur_seasonal_model.json
@@ -35,16 +36,12 @@ export const MODEL_METADATA: ModelMetadata = {
   separateJunctionEstimatorNote: trainedArtifact.metadata.separateJunctionEstimatorNote,
 };
 
-/**
- * Learned IST hourly speed_ratio (currentSpeed / freeFlowSpeed) curves
- * for all 4 Jaipur OSM road classes across weekday & weekend.
- */
 export const EMPIRICAL_SPEED_RATIO_CURVES: Record<
   RoadClass,
-  { weekday: number[]; weekend: number[] }
-> = trainedArtifact.roadModel.speedRatioCurves as Record<
+  Record<DayType, number[]>
+> = trainedArtifact.roadModel.speedRatioCurves as unknown as Record<
   RoadClass,
-  { weekday: number[]; weekend: number[] }
+  Record<DayType, number[]>
 >;
 
 export const SEASON_MULTIPLIER: Record<Season, number> =
@@ -53,7 +50,7 @@ export const SEASON_MULTIPLIER: Record<Season, number> =
 export const WEATHER_MULTIPLIER: Record<WeatherCondition, number> =
   trainedArtifact.roadModel.weatherMultipliers as Record<WeatherCondition, number>;
 
-const MONSOON_NARROW_MULTIPLIER: number = trainedArtifact.roadModel.monsoonNarrowMultiplier ?? 1.07;
+const MONSOON_NARROW_MULTIPLIER: number = trainedArtifact.roadModel.monsoonNarrowMultiplier ?? 1.05;
 
 const LEARNED_SEGMENT_BIASES: Record<string, number> =
   trainedArtifact.roadModel.segmentBiasFactors as Record<string, number>;
@@ -66,36 +63,33 @@ function getLearnedSegmentFactor(roadId: string): number {
 }
 
 /**
- * Smooth piecewise-linear interpolation of learned speed ratio at any continuous time-of-day in seconds.
+ * Smooth piecewise-linear interpolation of learned 7-day speed ratio at any continuous time-of-day.
  */
 export function getInterpolatedSpeedRatio(
   roadClass: RoadClass,
-  dayType: DayType,
+  dayType: DayType | string,
   timeOfDaySec: number
 ): number {
+  const normalizedDay = normalizeDayType(dayType);
   const secWrapped = ((timeOfDaySec % 86400) + 86400) % 86400;
   const hourFloat = secWrapped / 3600;
   const h0 = Math.floor(hourFloat) % 24;
   const h1 = (h0 + 1) % 24;
   const frac = hourFloat - Math.floor(hourFloat);
-  const curve = EMPIRICAL_SPEED_RATIO_CURVES[roadClass]?.[dayType] ?? EMPIRICAL_SPEED_RATIO_CURVES.arterial[dayType];
+  const classCurves = EMPIRICAL_SPEED_RATIO_CURVES[roadClass] ?? EMPIRICAL_SPEED_RATIO_CURVES.arterial;
+  const curve = classCurves[normalizedDay] ?? classCurves.tuesday;
   const sr = curve[h0] * (1 - frac) + curve[h1] * frac;
-  return Math.max(0.32, Math.min(1.0, sr));
+  return Math.max(0.28, Math.min(1.0, sr));
 }
 
 export interface SeasonalQueryContext {
-  timeOfDaySec: number; // seconds since midnight (0..86399)
+  timeOfDaySec: number;
   dayType: DayType;
   season: Season;
   weather: WeatherCondition;
   demandMultiplier?: number;
 }
 
-/**
- * Predicts road traversal time in seconds using the trained Jaipur seasonal model.
- * Separate from junction signal waiting time so intersection delay is never double-counted.
- * Guarantees FIFO monotonicity because hourly speed ratios vary smoothly (|dc/dt| << 1).
- */
 export function predictRoadTraversalSec(
   road: Pick<RoadSegment, 'id' | 'freeFlowSec' | 'roadClass'>,
   ctx: SeasonalQueryContext
@@ -106,12 +100,12 @@ export function predictRoadTraversalSec(
   weatherFactor: number;
 } {
   const speedRatio = getInterpolatedSpeedRatio(road.roadClass, ctx.dayType, ctx.timeOfDaySec);
-  const seasonBase = SEASON_MULTIPLIER[ctx.season];
+  const seasonBase = SEASON_MULTIPLIER[ctx.season] ?? 1.0;
   const seasonFactor =
     ctx.season === 'monsoon' && (road.roadClass === 'heritage' || road.roadClass === 'local')
       ? seasonBase * MONSOON_NARROW_MULTIPLIER
       : seasonBase;
-  const weatherFactor = WEATHER_MULTIPLIER[ctx.weather];
+  const weatherFactor = WEATHER_MULTIPLIER[ctx.weather] ?? 1.0;
   const segmentBias = getLearnedSegmentFactor(road.id);
   const demand = ctx.demandMultiplier ?? 1.0;
 
@@ -130,10 +124,6 @@ export function predictRoadTraversalSec(
   };
 }
 
-/**
- * Separate trained estimator for movement-specific junction waiting time
- * given (junction, incomingRoad -> outgoingRoad, projectedTimeOfDaySec).
- */
 export function predictJunctionMovementWaitSec(
   junction: Pick<JunctionNode, 'id' | 'cycleLengthSec' | 'queueNS' | 'queueEW'>,
   maneuver: TurnManeuver,
@@ -167,13 +157,9 @@ export function predictJunctionMovementWaitSec(
     seasonFactor *
     weatherFactor;
 
-  return +Math.max(2.0, Math.min(38.0, predicted)).toFixed(1);
+  return +Math.max(2.0, Math.min(42.0, predicted)).toFixed(1);
 }
 
-/**
- * Verifies the FIFO property (Dean, MIT TDSP): for every pair of entry times t1 < t2,
- * arrival(t1) = t1 + cost(t1) <= t2 + cost(t2) = arrival(t2).
- */
 export function verifyFifoProperty(
   road: Pick<RoadSegment, 'id' | 'freeFlowSec' | 'roadClass'>,
   dayType: DayType,

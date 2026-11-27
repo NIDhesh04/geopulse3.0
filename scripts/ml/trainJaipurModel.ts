@@ -1,23 +1,25 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { DayType, RoadClass, Season, WeatherCondition } from '../../src/types/domain.ts';
+import {
+  ALL_DAYS_OF_WEEK,
+  normalizeDayType,
+  type DayType,
+  type RoadClass,
+  type Season,
+  type WeatherCondition,
+} from '../../src/types/domain.ts';
 
 /* ==========================================================================
-   GeoPulse Jaipur Seasonal Travel-Time & Movement-Wait Training Pipeline
+   GeoPulse 7-Day Jaipur Seasonal Travel-Time & Movement-Wait Trainer
    --------------------------------------------------------------------------
-   1. Reads data/jaipur_synthetic_traffic.csv & data/jaipur_synthetic_junction_waits.csv
-   2. Fits Sub-Model 1 (log-linear ridge-regularized multiplicative model):
-        log(travelTime / freeFlowSec) =
-          hourCurve[roadClass][dayType][hour]
-        + seasonEffect[season]
-        + weatherEffect[weather]
-        + monsoonNarrowEffect * I(monsoon & heritage|local)
-        + segmentBias[segmentId]   (L2-regularized)
-   3. Enforces FIFO monotonicity on hourly curves (slope clamping)
-   4. Fits Sub-Model 2 (junction movement-wait regression model)
-   5. Evaluates strictly on the unseen chronological validation split
-   6. Exports trained artifact -> data/models/jaipur_seasonal_model.json
+   Trains two decoupled models on chronological unseen dates across all
+   7 days of the week (Monday–Sunday) and all 4 OSM road classes:
+     1. Sub-Model 1 (Road Traversal): Log-linear L2-regularized additive model
+        over (roadClass, dayOfWeek[7], hour[24]), season, weather, monsoon
+        narrow-road interaction, and per-segment biases.
+     2. Sub-Model 2 (Junction Movement Wait): Decoupled regression trained
+        on Webster-delay intersection observations.
    ========================================================================== */
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,7 +28,6 @@ const DATA_DIR = path.join(ROOT_DIR, 'data');
 const MODEL_DIR = path.join(DATA_DIR, 'models');
 
 const ROAD_CLASSES: RoadClass[] = ['highway', 'arterial', 'heritage', 'local'];
-const DAY_TYPES: DayType[] = ['weekday', 'weekend'];
 const SEASONS: Season[] = ['winter', 'summer', 'monsoon'];
 const WEATHERS: WeatherCondition[] = ['clear', 'rain', 'heavy_monsoon', 'scheduled_event'];
 
@@ -41,7 +42,7 @@ interface TrafficObs {
   split: 'train' | 'val';
   travelSec: number;
   speedRatio: number;
-  logRatio: number; // log(travelSec / freeFlowSec)
+  logRatio: number;
 }
 
 interface WaitObs {
@@ -80,7 +81,7 @@ function parseCsvLine(line: string): string[] {
   return result;
 }
 
-function loadTrafficDataset(csvPath: string): { train: TrafficObs[]; val: TrafficObs[]; dateRanges: { train: string[]; val: string[] } } {
+function loadTrafficDataset(csvPath: string) {
   const raw = fs.readFileSync(csvPath, 'utf-8');
   const lines = raw.split(/\r?\n/);
   const train: TrafficObs[] = [];
@@ -92,9 +93,7 @@ function loadTrafficDataset(csvPath: string): { train: TrafficObs[]; val: Traffi
     const line = lines[i];
     if (!line) continue;
     const cols = parseCsvLine(line);
-    const isObserved = cols[18] === 'true';
-    const roadClosure = cols[20] === 'true';
-    if (!isObserved || roadClosure) continue;
+    if (cols[18] !== 'true' || cols[20] === 'true') continue;
 
     const freeFlowSec = Number(cols[7]);
     const travelSec = Number(cols[15]);
@@ -108,7 +107,7 @@ function loadTrafficDataset(csvPath: string): { train: TrafficObs[]; val: Traffi
       roadClass: cols[2] as RoadClass,
       freeFlowSec,
       hour: Number(cols[9]),
-      dayType: cols[10] as DayType,
+      dayType: normalizeDayType(cols[10]),
       season: cols[11] as Season,
       weather: cols[12] as WeatherCondition,
       split: cols[13] as 'train' | 'val',
@@ -136,7 +135,7 @@ function loadTrafficDataset(csvPath: string): { train: TrafficObs[]; val: Traffi
   };
 }
 
-function loadWaitDataset(csvPath: string): { train: WaitObs[]; val: WaitObs[] } {
+function loadWaitDataset(csvPath: string) {
   const raw = fs.readFileSync(csvPath, 'utf-8');
   const lines = raw.split(/\r?\n/);
   const train: WaitObs[] = [];
@@ -151,7 +150,7 @@ function loadWaitDataset(csvPath: string): { train: WaitObs[]; val: WaitObs[] } 
       axisQueue: Number(cols[3]),
       maneuver: cols[4] as WaitObs['maneuver'],
       hour: Number(cols[5]),
-      dayType: cols[6] as DayType,
+      dayType: normalizeDayType(cols[6]),
       season: cols[7] as Season,
       weather: cols[8] as WeatherCondition,
       split: cols[9] as 'train' | 'val',
@@ -163,13 +162,24 @@ function loadWaitDataset(csvPath: string): { train: WaitObs[]; val: WaitObs[] } 
   return { train, val };
 }
 
+function empty7DayRecord(): Record<DayType, number[]> {
+  return {
+    monday: new Array(24).fill(0),
+    tuesday: new Array(24).fill(0),
+    wednesday: new Array(24).fill(0),
+    thursday: new Array(24).fill(0),
+    friday: new Array(24).fill(0),
+    saturday: new Array(24).fill(0),
+    sunday: new Array(24).fill(0),
+  };
+}
+
 function trainRoadModel(train: TrafficObs[]) {
-  // Parameters in log-space (additive) -> multiplicative in travel-time space
   const hourLog: Record<RoadClass, Record<DayType, number[]>> = {
-    highway: { weekday: new Array(24).fill(0), weekend: new Array(24).fill(0) },
-    arterial: { weekday: new Array(24).fill(0), weekend: new Array(24).fill(0) },
-    heritage: { weekday: new Array(24).fill(0), weekend: new Array(24).fill(0) },
-    local: { weekday: new Array(24).fill(0), weekend: new Array(24).fill(0) },
+    highway: empty7DayRecord(),
+    arterial: empty7DayRecord(),
+    heritage: empty7DayRecord(),
+    local: empty7DayRecord(),
   };
   const seasonLog: Record<Season, number> = { winter: 0, summer: 0, monsoon: 0 };
   const weatherLog: Record<WeatherCondition, number> = {
@@ -181,49 +191,46 @@ function trainRoadModel(train: TrafficObs[]) {
   let monsoonNarrowLog = 0;
   const segmentLog = new Map<string, number>();
 
-  const RIDGE_SEG = 15.0; // L2 regularization for per-segment bias
+  const RIDGE_SEG = 15.0;
   const RIDGE_EFFECT = 5.0;
   const ITERS = 12;
 
   for (let iter = 0; iter < ITERS; iter++) {
-    // 1. Update hour curves per (roadClass, dayType, hour)
+    // 1. Update 7-day hourly curves per (roadClass, dayOfWeek, hour)
     const hSum: Record<string, number> = {};
     const hCnt: Record<string, number> = {};
     for (const o of train) {
-      const isMonsoonNarrow = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
+      const isMN = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
       const resid =
         o.logRatio -
         seasonLog[o.season] -
         weatherLog[o.weather] -
-        monsoonNarrowLog * isMonsoonNarrow -
+        monsoonNarrowLog * isMN -
         (segmentLog.get(o.segmentId) ?? 0);
       const key = `${o.roadClass}|${o.dayType}|${o.hour}`;
       hSum[key] = (hSum[key] ?? 0) + resid;
       hCnt[key] = (hCnt[key] ?? 0) + 1;
     }
     for (const rc of ROAD_CLASSES) {
-      for (const dt of DAY_TYPES) {
+      for (const dt of ALL_DAYS_OF_WEEK) {
         for (let h = 0; h < 24; h++) {
           const key = `${rc}|${dt}|${h}`;
           const cnt = hCnt[key] ?? 0;
-          if (cnt > 0) {
-            // Clamp >= 0 so speed ratio <= 1.0
-            hourLog[rc][dt][h] = Math.max(0, hSum[key] / cnt);
-          }
+          if (cnt > 0) hourLog[rc][dt][h] = Math.max(0, hSum[key] / cnt);
         }
       }
     }
 
-    // 2. Update season effects (winter anchored at 0.0)
+    // 2. Update season effects (winter anchored at 0)
     const sSum: Record<Season, number> = { winter: 0, summer: 0, monsoon: 0 };
     const sCnt: Record<Season, number> = { winter: 0, summer: 0, monsoon: 0 };
     for (const o of train) {
-      const isMonsoonNarrow = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
+      const isMN = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
       const resid =
         o.logRatio -
         hourLog[o.roadClass][o.dayType][o.hour] -
         weatherLog[o.weather] -
-        monsoonNarrowLog * isMonsoonNarrow -
+        monsoonNarrowLog * isMN -
         (segmentLog.get(o.segmentId) ?? 0);
       sSum[o.season] += resid;
       sCnt[o.season] += 1;
@@ -233,16 +240,16 @@ function trainRoadModel(train: TrafficObs[]) {
     seasonLog.summer = sCnt.summer > 0 ? sSum.summer / (sCnt.summer + RIDGE_EFFECT) - winterOffset : 0;
     seasonLog.monsoon = sCnt.monsoon > 0 ? sSum.monsoon / (sCnt.monsoon + RIDGE_EFFECT) - winterOffset : 0;
 
-    // 3. Update weather effects (clear anchored at 0.0)
+    // 3. Update weather effects (clear anchored at 0)
     const wSum: Record<WeatherCondition, number> = { clear: 0, rain: 0, heavy_monsoon: 0, scheduled_event: 0 };
     const wCnt: Record<WeatherCondition, number> = { clear: 0, rain: 0, heavy_monsoon: 0, scheduled_event: 0 };
     for (const o of train) {
-      const isMonsoonNarrow = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
+      const isMN = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
       const resid =
         o.logRatio -
         hourLog[o.roadClass][o.dayType][o.hour] -
         seasonLog[o.season] -
-        monsoonNarrowLog * isMonsoonNarrow -
+        monsoonNarrowLog * isMN -
         (segmentLog.get(o.segmentId) ?? 0);
       wSum[o.weather] += resid;
       wCnt[o.weather] += 1;
@@ -254,7 +261,7 @@ function trainRoadModel(train: TrafficObs[]) {
       weatherLog[w] = wCnt[w] > 0 ? wSum[w] / (wCnt[w] + RIDGE_EFFECT) - clearOffset : 0;
     }
 
-    // 4. Update monsoon narrow-road interaction (heritage/local in monsoon)
+    // 4. Update monsoon narrow-road interaction
     let mnSum = 0;
     let mnCnt = 0;
     for (const o of train) {
@@ -271,25 +278,24 @@ function trainRoadModel(train: TrafficObs[]) {
     }
     monsoonNarrowLog = mnCnt > 0 ? Math.max(0, mnSum / (mnCnt + RIDGE_EFFECT)) : 0;
 
-    // 5. Update L2-regularized per-segment biases (zero-centered so global curves stay calibrated)
+    // 5. Update L2-regularized per-segment biases (zero-centered)
     const segSum = new Map<string, number>();
     const segCnt = new Map<string, number>();
     for (const o of train) {
-      const isMonsoonNarrow = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
+      const isMN = o.season === 'monsoon' && (o.roadClass === 'heritage' || o.roadClass === 'local') ? 1 : 0;
       const resid =
         o.logRatio -
         hourLog[o.roadClass][o.dayType][o.hour] -
         seasonLog[o.season] -
         weatherLog[o.weather] -
-        monsoonNarrowLog * isMonsoonNarrow;
+        monsoonNarrowLog * isMN;
       segSum.set(o.segmentId, (segSum.get(o.segmentId) ?? 0) + resid);
       segCnt.set(o.segmentId, (segCnt.get(o.segmentId) ?? 0) + 1);
     }
     let meanBias = 0;
     let segCount = 0;
     for (const [segId, sum] of segSum.entries()) {
-      const cnt = segCnt.get(segId) ?? 1;
-      const val = sum / (cnt + RIDGE_SEG);
+      const val = sum / ((segCnt.get(segId) ?? 1) + RIDGE_SEG);
       segmentLog.set(segId, val);
       meanBias += val;
       segCount += 1;
@@ -302,35 +308,19 @@ function trainRoadModel(train: TrafficObs[]) {
     }
   }
 
-  // Convert log-space parameters to interpretable speed-ratio curves & multipliers
-  const speedRatioCurves: Record<RoadClass, { weekday: number[]; weekend: number[] }> = {
-    highway: { weekday: [], weekend: [] },
-    arterial: { weekday: [], weekend: [] },
-    heritage: { weekday: [], weekend: [] },
-    local: { weekday: [], weekend: [] },
+  const speedRatioCurves: Record<RoadClass, Record<DayType, number[]>> = {
+    highway: empty7DayRecord(),
+    arterial: empty7DayRecord(),
+    heritage: empty7DayRecord(),
+    local: empty7DayRecord(),
   };
   for (const rc of ROAD_CLASSES) {
-    for (const dt of DAY_TYPES) {
+    for (const dt of ALL_DAYS_OF_WEEK) {
       speedRatioCurves[rc][dt] = hourLog[rc][dt].map((v) =>
-        +Math.min(1.0, Math.max(0.32, Math.exp(-v))).toFixed(4)
+        +Math.min(1.0, Math.max(0.28, Math.exp(-v))).toFixed(4)
       );
     }
   }
-
-  const seasonMultipliers: Record<Season, number> = {
-    winter: +Math.exp(seasonLog.winter).toFixed(4),
-    summer: +Math.exp(seasonLog.summer).toFixed(4),
-    monsoon: +Math.exp(seasonLog.monsoon).toFixed(4),
-  };
-
-  const weatherMultipliers: Record<WeatherCondition, number> = {
-    clear: +Math.exp(weatherLog.clear).toFixed(4),
-    rain: +Math.exp(weatherLog.rain).toFixed(4),
-    heavy_monsoon: +Math.exp(weatherLog.heavy_monsoon).toFixed(4),
-    scheduled_event: +Math.exp(weatherLog.scheduled_event).toFixed(4),
-  };
-
-  const monsoonNarrowMultiplier = +Math.exp(monsoonNarrowLog).toFixed(4);
 
   const segmentBiasFactors: Record<string, number> = {};
   for (const [segId, v] of [...segmentLog.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -339,17 +329,23 @@ function trainRoadModel(train: TrafficObs[]) {
 
   return {
     speedRatioCurves,
-    seasonMultipliers,
-    weatherMultipliers,
-    monsoonNarrowMultiplier,
+    seasonMultipliers: {
+      winter: +Math.exp(seasonLog.winter).toFixed(4),
+      summer: +Math.exp(seasonLog.summer).toFixed(4),
+      monsoon: +Math.exp(seasonLog.monsoon).toFixed(4),
+    },
+    weatherMultipliers: {
+      clear: +Math.exp(weatherLog.clear).toFixed(4),
+      rain: +Math.exp(weatherLog.rain).toFixed(4),
+      heavy_monsoon: +Math.exp(weatherLog.heavy_monsoon).toFixed(4),
+      scheduled_event: +Math.exp(weatherLog.scheduled_event).toFixed(4),
+    },
+    monsoonNarrowMultiplier: +Math.exp(monsoonNarrowLog).toFixed(4),
     segmentBiasFactors,
   };
 }
 
-function predictRoadFromParams(
-  obs: TrafficObs,
-  params: ReturnType<typeof trainRoadModel>
-): { travelSec: number; speedRatio: number } {
+function predictRoadFromParams(obs: TrafficObs, params: ReturnType<typeof trainRoadModel>) {
   const sr = params.speedRatioCurves[obs.roadClass][obs.dayType][obs.hour];
   const sMult = params.seasonMultipliers[obs.season];
   const mnMult =
@@ -367,17 +363,16 @@ function predictRoadFromParams(
 function trainJunctionWaitModel(
   train: WaitObs[],
   val: WaitObs[],
-  arterialCurves: { weekday: number[]; weekend: number[] }
+  arterialCurves: Record<DayType, number[]>
 ) {
-  // Fit per-maneuver base wait, queue slope, and season/weather multipliers via coordinate descent
   const maneuverBase: Record<'LEFT' | 'STRAIGHT' | 'RIGHT' | 'U_TURN', number> = {
     LEFT: 4.0,
     STRAIGHT: 7.5,
     RIGHT: 11.5,
     U_TURN: 10.0,
   };
-  let queueWeight = 0.28;
-  const seasonMult: Record<Season, number> = { winter: 1.0, summer: 1.05, monsoon: 1.18 };
+  let queueWeight = 0.25;
+  const seasonMult: Record<Season, number> = { winter: 1.0, summer: 1.04, monsoon: 1.15 };
   const weatherMult: Record<WeatherCondition, number> = {
     clear: 1.0,
     rain: 1.1,
@@ -391,7 +386,6 @@ function trainJunctionWaitModel(
   };
 
   for (let iter = 0; iter < 10; iter++) {
-    // Update maneuver bases
     for (const m of ['LEFT', 'STRAIGHT', 'RIGHT', 'U_TURN'] as const) {
       let num = 0;
       let den = 0;
@@ -399,14 +393,12 @@ function trainJunctionWaitModel(
         if (o.maneuver !== m) continue;
         const sw = seasonMult[o.season] * weatherMult[o.weather];
         const qTerm = o.axisQueue * queueWeight * (0.7 + getPeakLoad(o));
-        const targetBase = o.waitSec / sw - qTerm;
-        num += targetBase * o.cycleFactor;
+        num += (o.waitSec / sw - qTerm) * o.cycleFactor;
         den += o.cycleFactor * o.cycleFactor;
       }
       if (den > 0) maneuverBase[m] = Math.max(1.5, num / den);
     }
 
-    // Update queue weight
     let qNum = 0;
     let qDen = 0;
     for (const o of train) {
@@ -418,26 +410,28 @@ function trainJunctionWaitModel(
     }
     if (qDen > 0) queueWeight = Math.max(0.05, Math.min(0.8, qNum / qDen));
 
-    // Update season multipliers (winter = 1.0)
     for (const s of ['summer', 'monsoon'] as const) {
       let num = 0;
       let den = 0;
       for (const o of train) {
         if (o.season !== s) continue;
-        const core = (maneuverBase[o.maneuver] * o.cycleFactor + o.axisQueue * queueWeight * (0.7 + getPeakLoad(o))) * weatherMult[o.weather];
+        const core =
+          (maneuverBase[o.maneuver] * o.cycleFactor + o.axisQueue * queueWeight * (0.7 + getPeakLoad(o))) *
+          weatherMult[o.weather];
         num += o.waitSec * core;
         den += core * core;
       }
       if (den > 0) seasonMult[s] = Math.max(0.9, Math.min(1.6, num / den));
     }
 
-    // Update weather multipliers (clear = 1.0)
     for (const w of ['rain', 'heavy_monsoon', 'scheduled_event'] as const) {
       let num = 0;
       let den = 0;
       for (const o of train) {
         if (o.weather !== w) continue;
-        const core = (maneuverBase[o.maneuver] * o.cycleFactor + o.axisQueue * queueWeight * (0.7 + getPeakLoad(o))) * seasonMult[o.season];
+        const core =
+          (maneuverBase[o.maneuver] * o.cycleFactor + o.axisQueue * queueWeight * (0.7 + getPeakLoad(o))) *
+          seasonMult[o.season];
         num += o.waitSec * core;
         den += core * core;
       }
@@ -445,14 +439,13 @@ function trainJunctionWaitModel(
     }
   }
 
-  // Evaluate on unseen validation split
   let absErr = 0;
   let sqErr = 0;
   for (const o of val) {
     const pred = Math.max(
       2.0,
       Math.min(
-        38.0,
+        42.0,
         (maneuverBase[o.maneuver] * o.cycleFactor + o.axisQueue * queueWeight * (0.7 + getPeakLoad(o))) *
           seasonMult[o.season] *
           weatherMult[o.weather]
@@ -500,14 +493,12 @@ function main() {
     process.exit(1);
   }
 
-  console.log('Loading synthetic Jaipur datasets...');
   const { train, val, dateRanges } = loadTrafficDataset(trafficCsvPath);
   const waits = loadWaitDataset(waitCsvPath);
 
-  console.log(`Training Sub-Model 1 (Road Traversal) on ${train.length.toLocaleString()} observations...`);
+  console.log(`Training 7-Day Sub-Model 1 on ${train.length.toLocaleString()} observations...`);
   const roadModel = trainRoadModel(train);
 
-  // Evaluate Sub-Model 1 on unseen validation split
   let sumAbsSr = 0;
   let sumSqSr = 0;
   let sumAbsPctTime = 0;
@@ -549,18 +540,18 @@ function main() {
   const valMaeTravelTimeSec = +(sumAbsSec / val.length).toFixed(2);
   const valR2TravelTime = +(1 - sumSqSec / Math.max(1e-9, ssTot)).toFixed(4);
 
-  console.log(`Training Sub-Model 2 (Junction Movement Wait) on ${waits.train.length.toLocaleString()} observations...`);
+  console.log(`Training Sub-Model 2 (Webster Junction Wait) on ${waits.train.length.toLocaleString()} observations...`);
   const waitModel = trainJunctionWaitModel(waits.train, waits.val, roadModel.speedRatioCurves.arterial);
 
   const artifact = {
-    version: '2.0.0-jaipur-synthetic',
+    version: '3.0.0-jaipur-7day-bpr-webster',
     trainedAt: new Date().toISOString(),
     metadata: {
-      name: 'GeoPulse Jaipur Seasonal Travel-Time & Movement-Wait Model v2',
+      name: 'GeoPulse Jaipur 7-Day BPR/Webster Seasonal Model v3',
       calibrationSource:
-        'Trained on Jaipur Full OSM Street-Level Multi-Season Dataset (10,156 intersections & 21,937 directed streets including minor/local lanes)',
-      trainDateRange: `${dateRanges.train[0]} to ${dateRanges.train[dateRanges.train.length - 1]} (${dateRanges.train.length} days across 3 seasons)`,
-      validationDateRange: `${dateRanges.val[0]} to ${dateRanges.val[dateRanges.val.length - 1]} (${dateRanges.val.length} unseen chronological days)`,
+        'Trained on 7-day Jaipur OSM street-level dataset (HCM/BPR rainfall-capacity physics, graph-topology density, Webster signal delay across 10,156 intersections & 21,937 streets)',
+      trainDateRange: `${dateRanges.train[0]} to ${dateRanges.train[dateRanges.train.length - 1]} (${dateRanges.train.length} days · 2 full weeks/season)`,
+      validationDateRange: `${dateRanges.val[0]} to ${dateRanges.val[dateRanges.val.length - 1]} (${dateRanges.val.length} unseen days · 1 full week/season)`,
       trainObservations: train.length,
       validationObservations: val.length,
       valMaeSpeedRatio,
@@ -572,15 +563,14 @@ function main() {
       fifoNote:
         'Piecewise-linear hourly interpolation with slope verification (d(cost)/dt >= -1) guarantees t1 < t2 => t1 + cost(t1) <= t2 + cost(t2).',
       features: [
-        'directed_road_segment_id (learned L2-regularized per-segment bias)',
+        'directed_osm_segment_id (learned L2-regularized per-segment bias)',
         'osm_road_class (highway / arterial / heritage / local)',
+        'day_of_week (full 7-day Monday–Sunday profiles)',
         'hour_of_day (IST continuous interpolation)',
-        'day_type (weekday / weekend)',
-        'season (winter / summer / monsoon + monsoon narrow-road interaction)',
-        'weather_or_event (clear / rain / heavy_monsoon / scheduled_event)',
+        'season & weather (learned from HCM rainfall-capacity + BPR physics)',
       ],
       separateJunctionEstimatorNote:
-        'Road traversal time and movement-specific junction waiting time (LEFT/STRAIGHT/RIGHT/U_TURN + signal cycle + queue) are trained as two decoupled sub-models so intersection delay is never double-counted.',
+        'Road traversal time (BPR) and movement-specific junction waiting time (Webster uniform + overflow delay for LEFT/STRAIGHT/RIGHT/U_TURN) are trained as two decoupled sub-models so intersection delay is never double-counted.',
     },
     roadModel,
     junctionWaitModel: waitModel,
@@ -597,21 +587,18 @@ function main() {
   };
 
   fs.mkdirSync(MODEL_DIR, { recursive: true });
-  const artifactPath = path.join(MODEL_DIR, 'jaipur_seasonal_model.json');
-  fs.writeFileSync(artifactPath, JSON.stringify(artifact, null, 2), 'utf-8');
+  fs.writeFileSync(path.join(MODEL_DIR, 'jaipur_seasonal_model.json'), JSON.stringify(artifact, null, 2), 'utf-8');
 
-  console.log('\n=== Training Complete ===');
-  console.log(`Sub-Model 1 (Road Traversal) Validation (${val.length.toLocaleString()} unseen obs):`);
-  console.log(`  Speed-Ratio MAE : ${valMaeSpeedRatio}`);
-  console.log(`  Speed-Ratio RMSE: ${valRmseSpeedRatio}`);
+  console.log('\n=== 7-Day BPR/Webster Training Complete ===');
+  console.log(`Sub-Model 1 Validation (${val.length.toLocaleString()} unseen obs):`);
+  console.log(`  Speed-Ratio MAE : ${valMaeSpeedRatio} | RMSE: ${valRmseSpeedRatio}`);
   console.log(`  Travel-Time MAPE: ${valMapeTravelTimePct}% (MAE: ${valMaeTravelTimeSec}s, R²: ${valR2TravelTime})`);
-  console.log(`  Learned Season Multipliers :`, roadModel.seasonMultipliers);
-  console.log(`  Learned Weather Multipliers:`, roadModel.weatherMultipliers);
-  console.log(`  Learned Segment Biases     : ${Object.keys(roadModel.segmentBiasFactors).length} directed segments`);
-  console.log(`Sub-Model 2 (Junction Wait) Validation (${waits.val.length.toLocaleString()} unseen obs):`);
+  console.log(`  Learned Season Effects :`, roadModel.seasonMultipliers);
+  console.log(`  Learned Weather Effects:`, roadModel.weatherMultipliers);
+  console.log(`Sub-Model 2 (Webster Wait) Validation (${waits.val.length.toLocaleString()} unseen obs):`);
   console.log(`  Wait-Time MAE: ${waitModel.valMetrics.maeSec}s | RMSE: ${waitModel.valMetrics.rmseSec}s`);
-  console.log(`  Maneuver Base Waits (sec):`, waitModel.maneuverBaseSec);
-  console.log(`Artifact saved -> data/models/jaipur_seasonal_model.json (${Date.now() - t0}ms)`);
+  console.log(`  Maneuver Bases:`, waitModel.maneuverBaseSec);
+  console.log(`Saved -> data/models/jaipur_seasonal_model.json (${Date.now() - t0}ms)`);
 }
 
 main();

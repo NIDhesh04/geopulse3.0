@@ -18,7 +18,7 @@ export const ModelExplorerPage: React.FC = () => {
   const [selectedRoadId, setSelectedRoadId] = useState<string>('');
   const [hour, setHour] = useState<number>(8);
   const [minute, setMinute] = useState<number>(42);
-  const [dayType, setDayType] = useState<DayType>('weekday');
+  const [dayType, setDayType] = useState<DayType>('tuesday');
   const [season, setSeason] = useState<Season>('monsoon');
   const [weather, setWeather] = useState<WeatherCondition>('rain');
 
@@ -283,8 +283,13 @@ export const ModelExplorerPage: React.FC = () => {
                     color: 'var(--gp-text-primary)',
                   }}
                 >
-                  <option value="weekday">Weekday</option>
-                  <option value="weekend">Weekend</option>
+                  <option value="monday">Monday</option>
+                  <option value="tuesday">Tuesday</option>
+                  <option value="wednesday">Wednesday</option>
+                  <option value="thursday">Thursday</option>
+                  <option value="friday">Friday</option>
+                  <option value="saturday">Saturday</option>
+                  <option value="sunday">Sunday</option>
                 </select>
                 <select
                   value={season}

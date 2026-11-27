@@ -9,9 +9,10 @@ export const CompareLabPage: React.FC = () => {
   const { scenarios, theme, setTheme, runComparison, createRun, navigate } = useApp();
 
   const [scenarioId, setScenarioId] = useState<AvScenarioId>('controlled_backtracking');
-  const [season, setSeason] = useState<Season>('winter');
-  const [minSavingSec, setMinSavingSec] = useState<number>(35);
+  const [season, setSeason] = useState<Season>('monsoon');
+  const [hysteresisPct, setHysteresisPct] = useState<number>(8);
   const [loading, setLoading] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ComparisonResult | null>(null);
 
@@ -20,13 +21,13 @@ export const CompareLabPage: React.FC = () => {
     [scenarios, scenarioId]
   );
 
-  const executeCompare = async (targetScenarioId: AvScenarioId, targetSeason: Season, threshold: number) => {
+  const executeCompare = async (targetScenarioId: AvScenarioId, targetSeason: Season, pct: number) => {
     setLoading(true);
     setError(null);
     try {
       const res = await runComparison(targetScenarioId, {
         season: targetSeason,
-        minSavingThresholdSec: threshold,
+        backtrackHysteresisPct: pct,
       });
       setResult(res);
     } catch (err) {
@@ -37,7 +38,7 @@ export const CompareLabPage: React.FC = () => {
   };
 
   useEffect(() => {
-    void executeCompare(scenarioId, season, minSavingSec);
+    void executeCompare(scenarioId, season, hysteresisPct);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -123,7 +124,6 @@ export const CompareLabPage: React.FC = () => {
                 const def = scenarios.find((s) => s.id === nextId);
                 if (def) {
                   setSeason(def.season);
-                  setMinSavingSec(def.defaultMinSavingSec);
                 }
               }}
               className="w-full px-3 py-2 rounded-lg text-xs font-semibold"
@@ -163,15 +163,15 @@ export const CompareLabPage: React.FC = () => {
 
           <div className="md:col-span-2">
             <label className="block text-xs font-medium mb-1.5 gp-tabular" style={{ color: 'var(--gp-text-muted)' }}>
-              Min Saving: {minSavingSec}s
+              Hysteresis: {hysteresisPct}% (max C, α·ETA)
             </label>
             <input
               type="range"
-              min={10}
-              max={100}
-              step={5}
-              value={minSavingSec}
-              onChange={(e) => setMinSavingSec(Number(e.target.value))}
+              min={4}
+              max={20}
+              step={1}
+              value={hysteresisPct}
+              onChange={(e) => setHysteresisPct(Number(e.target.value))}
               className="w-full"
             />
           </div>
@@ -179,22 +179,31 @@ export const CompareLabPage: React.FC = () => {
           <div className="md:col-span-3 flex items-center gap-2">
             <button
               type="button"
-              disabled={loading}
-              onClick={() => void executeCompare(scenarioId, season, minSavingSec)}
-              className="gp-btn-primary flex-1 px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[38px]"
+              disabled={loading || inspecting}
+              onClick={() => void executeCompare(scenarioId, season, hysteresisPct)}
+              className="gp-btn-primary flex-1 px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[38px] disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
               <span>{loading ? 'Running…' : 'Run A/B Test'}</span>
             </button>
             <button
               type="button"
+              disabled={loading || inspecting}
               onClick={async () => {
-                await createRun({ scenarioId, season, minSavingThresholdSec: minSavingSec });
-                navigate('/');
+                setInspecting(true);
+                setError(null);
+                try {
+                  await createRun({ scenarioId, season, backtrackHysteresisPct: hysteresisPct });
+                  navigate('/');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Unable to launch live simulator');
+                } finally {
+                  setInspecting(false);
+                }
               }}
-              className="gp-btn-secondary px-3 py-2 rounded-lg text-xs font-medium min-h-[38px] whitespace-nowrap"
+              className="gp-btn-secondary px-3 py-2 rounded-lg text-xs font-medium min-h-[38px] whitespace-nowrap disabled:opacity-50"
             >
-              Inspect Live
+              {inspecting ? 'Opening…' : 'Inspect Live'}
             </button>
           </div>
         </section>

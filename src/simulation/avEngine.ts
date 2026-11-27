@@ -813,7 +813,7 @@ export class GeoPulseAvEngine {
   private subscribers = new Map<string, Set<(event: AvSimEvent, snapshot: AvRunSnapshot) => void>>();
   private store: GeoPulseStore | null = null;
 
-  constructor(store?: GeoPulseStore) {
+  constructor(store?: GeoPulseStore, skipBootstrap = false) {
     this.store = store ?? null;
 
     if (this.store) {
@@ -894,7 +894,7 @@ export class GeoPulseAvEngine {
       }
     }
 
-    if (this.runs.size === 0) {
+    if (!skipBootstrap && this.runs.size === 0) {
       // Bootstrap default flagship scenario (5: Controlled Backtracking)
       const def = getAvScenarioById('controlled_backtracking');
       this.createRun({
@@ -1602,6 +1602,17 @@ export class GeoPulseAvEngine {
           ? Infinity
           : -Infinity;
 
+      // Principled Adaptive Hysteresis & Signal-Cycle Guard Criterion:
+      // Threshold = max(local signal cycle C_signal, hysteresisPct% of continue ETA)
+      // Guarantees an ordinary red-light wait never triggers a U-turn while scaling fairly with trip length.
+      const hysteresisPct = config.backtrackHysteresisPct ?? 8;
+      const signalCycleGuardSec = Math.max(20, currJ.cycleLengthSec);
+      const proportionalMarginSec = continueOption.feasible
+        ? Math.round((continueOption.totalRemainingEtaSec * hysteresisPct) / 100)
+        : signalCycleGuardSec;
+      const adaptiveThresholdSec = Math.max(signalCycleGuardSec, proportionalMarginSec);
+      const thresholdFormulaLabel = `${adaptiveThresholdSec}s = max(signal cycle ${signalCycleGuardSec}s, ${hysteresisPct}% of ETA)`;
+
       let decision: BacktrackEvaluation['decision'];
       let decisionSummary: string;
 
@@ -1611,21 +1622,21 @@ export class GeoPulseAvEngine {
       } else if (
         config.backtrackingEnabled &&
         returnOption.feasible &&
-        (!continueOption.feasible || netSavingSec >= config.minSavingThresholdSec)
+        (!continueOption.feasible || netSavingSec >= adaptiveThresholdSec)
       ) {
         decision = 'RETURN_TO_PREVIOUS';
         executedReturn = true;
         decisionSummary = !continueOption.feasible
           ? `All onward routes from ${currJ.name} are blocked. Executing mandatory legal return to ${prevJ.name} (${returnOption.totalRemainingEtaSec}s via bypass).`
-          : `Returning to ${prevJ.name} (${returnOption.junctionWaitSec}s wait + ${returnOption.returnRoadCostSec}s return + ${returnOption.downstreamRouteCostSec}s bypass = ${returnOption.totalRemainingEtaSec}s) saves ${netSavingSec}s vs continuing (${continueOption.totalRemainingEtaSec}s), exceeding ${config.minSavingThresholdSec}s threshold.`;
+          : `Returning to ${prevJ.name} (${returnOption.junctionWaitSec}s wait + ${returnOption.returnRoadCostSec}s return + ${returnOption.downstreamRouteCostSec}s bypass = ${returnOption.totalRemainingEtaSec}s) saves ${netSavingSec}s vs continuing (${continueOption.totalRemainingEtaSec}s), exceeding adaptive threshold (${thresholdFormulaLabel}).`;
       } else {
         decision = 'CONTINUE_FORWARD';
-        if (!config.backtrackingEnabled && returnOption.feasible && (!continueOption.feasible || netSavingSec >= config.minSavingThresholdSec)) {
+        if (!config.backtrackingEnabled && returnOption.feasible && (!continueOption.feasible || netSavingSec >= adaptiveThresholdSec)) {
           decisionSummary = !continueOption.feasible
             ? `Backtracking is DISABLED. Onward corridor is blocked — vehicle cannot legally return to ${prevJ.name}.`
             : `Backtracking is DISABLED. Returning would save ${netSavingSec}s, but AV must continue forward (${continueOption.totalRemainingEtaSec}s).`;
         } else {
-          decisionSummary = `Continuing from ${currJ.name} (${continueOption.totalRemainingEtaSec}s) beats returning to ${prevJ.name} (${returnOption.feasible ? `${returnOption.totalRemainingEtaSec}s` : 'infeasible'}; saving ${Number.isFinite(netSavingSec) ? `${netSavingSec}s` : 'N/A'} < ${config.minSavingThresholdSec}s threshold).`;
+          decisionSummary = `Continuing from ${currJ.name} (${continueOption.totalRemainingEtaSec}s) beats returning to ${prevJ.name} (${returnOption.feasible ? `${returnOption.totalRemainingEtaSec}s` : 'infeasible'}; saving ${Number.isFinite(netSavingSec) ? `${netSavingSec}s` : 'N/A'} < adaptive threshold ${thresholdFormulaLabel}).`;
         }
       }
 
@@ -1646,11 +1657,11 @@ export class GeoPulseAvEngine {
         reverseRoadName: reverseRoad.name,
         escapeEdgeId,
         triggerReason,
-        etaSurgeSec: Number.isFinite(etaSurgeSec) ? etaSurgeSec : 999,
+        etaSurgeSec: Number.isFinite(etaSurgeSec) ? etaSurgeSec : 0,
         continueOption,
         returnOption,
-        netSavingSec: Number.isFinite(netSavingSec) ? netSavingSec : continueOption.feasible ? -999 : 999,
-        minSavingThresholdSec: config.minSavingThresholdSec,
+        netSavingSec: Number.isFinite(netSavingSec) ? netSavingSec : 0,
+        minSavingThresholdSec: adaptiveThresholdSec,
         backtrackingEnabled: config.backtrackingEnabled,
         decision,
         decisionSummary,
@@ -2772,6 +2783,7 @@ export class GeoPulseAvEngine {
       weather: overrides?.weather ?? sc.weather,
       backtrackingEnabled: false,
       minSavingThresholdSec: overrides?.minSavingThresholdSec ?? sc.defaultMinSavingSec,
+      backtrackHysteresisPct: overrides?.backtrackHysteresisPct ?? 8,
       staleThresholdSec: overrides?.staleThresholdSec ?? sc.defaultStaleThresholdSec,
       demandMultiplier: overrides?.demandMultiplier ?? 1.0,
       freezeCostsAtDecisionTime: overrides?.freezeCostsAtDecisionTime ?? false,
@@ -2780,22 +2792,20 @@ export class GeoPulseAvEngine {
     };
 
     const executeSingle = (backtrackingEnabled: boolean): ComparisonRunReport => {
-      const sim = new GeoPulseAvEngine();
-      // Remove bootstrap run inside ephemeral engine
+      const sim = new GeoPulseAvEngine(undefined, true);
       const snap0 = sim.createRun({ ...baseConfig, backtrackingEnabled }, true);
       const runId = snap0.runId;
       const etaTimeline: { tick: number; etaSec: number }[] = [{ tick: 0, etaSec: Math.round(snap0.vehicle.etaSec) }];
       let latest = snap0;
-      const maxTicks = 600;
-      for (let t = 0; t < maxTicks; t++) {
+      // Step junction-to-junction so full 10k-node OSM cross-city trips finish cleanly in <1.5s
+      const maxJunctionHops = 220;
+      for (let hop = 0; hop < maxJunctionHops; hop++) {
         if (latest.status === 'COMPLETED' || latest.status === 'STOPPED_BLOCKED') break;
-        latest = sim.stepRun(runId);
-        if (latest.tick % 4 === 0 || latest.status === 'COMPLETED' || latest.status === 'STOPPED_BLOCKED') {
-          etaTimeline.push({ tick: latest.tick, etaSec: Math.round(latest.vehicle.etaSec) });
-        }
+        latest = sim.stepToNextJunction(runId);
+        etaTimeline.push({ tick: latest.tick, etaSec: Math.round(latest.vehicle.etaSec) });
       }
       const internal = sim.runs.get(runId)!;
-      const jMap = new Map(latest.junctions.map((j) => [j.id, j.name]));
+      const jMap = new Map(internal.snapshot.junctions.map((j) => [j.id, j.name]));
       return {
         backtrackingEnabled,
         completed: latest.status === 'COMPLETED',
@@ -2822,8 +2832,6 @@ export class GeoPulseAvEngine {
     const timeSavedSec =
       withoutBacktracking.completed && withBacktracking.completed
         ? withoutBacktracking.actualArrivalSec - withBacktracking.actualArrivalSec
-        : !withoutBacktracking.completed && withBacktracking.completed
-        ? 999
         : 0;
 
     const distanceDeltaMeters = withBacktracking.totalDistanceMeters - withoutBacktracking.totalDistanceMeters;
@@ -2842,7 +2850,7 @@ export class GeoPulseAvEngine {
     const comparisonResult: ComparisonResult = {
       scenarioId: sc.id,
       scenarioName: sc.name,
-      configSummary: `${String(baseConfig.startHour).padStart(2, '0')}:${String(baseConfig.startMinute).padStart(2, '0')} · ${baseConfig.dayType} · ${baseConfig.season} · Min Saving ${baseConfig.minSavingThresholdSec}s`,
+      configSummary: `${String(baseConfig.startHour).padStart(2, '0')}:${String(baseConfig.startMinute).padStart(2, '0')} · ${baseConfig.dayType} · ${baseConfig.season} · Adaptive Hysteresis ${baseConfig.backtrackHysteresisPct ?? 8}%`,
       withoutBacktracking,
       withBacktracking,
       timeSavedSec,

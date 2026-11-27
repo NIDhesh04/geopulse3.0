@@ -13,13 +13,14 @@ import {
   predictRoadTraversalSec,
   verifyFifoProperty,
 } from './src/simulation/seasonalModel.ts';
-import type {
-  AvRunConfig,
-  AvScenarioId,
-  DayType,
-  Season,
-  TurnManeuver,
-  WeatherCondition,
+import {
+  normalizeDayType,
+  type AvRunConfig,
+  type AvScenarioId,
+  type DayType,
+  type Season,
+  type TurnManeuver,
+  type WeatherCondition,
 } from './src/types/domain.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -122,7 +123,7 @@ async function startServer() {
       const hour = Math.max(0, Math.min(23, Number(req.body?.hour ?? 8)));
       const minute = Math.max(0, Math.min(59, Number(req.body?.minute ?? 42)));
       const timeOfDaySec = hour * 3600 + minute * 60;
-      const dayType = (req.body?.dayType ?? 'weekday') as DayType;
+      const dayType = normalizeDayType(req.body?.dayType ?? 'tuesday');
       const season = (req.body?.season ?? 'monsoon') as Season;
       const weather = (req.body?.weather ?? 'rain') as WeatherCondition;
 
@@ -171,7 +172,7 @@ async function startServer() {
         res.status(404).json({ error: 'Road not found' });
         return;
       }
-      const dayType = (req.body?.dayType ?? 'weekday') as DayType;
+      const dayType = normalizeDayType(req.body?.dayType ?? 'tuesday');
       const season = (req.body?.season ?? 'monsoon') as Season;
       const weather = (req.body?.weather ?? 'rain') as WeatherCondition;
       const result = verifyFifoProperty(road, dayType, season, weather);
@@ -207,7 +208,7 @@ async function startServer() {
           : undefined,
         startHour: Number(req.body?.startHour ?? sc.startHour),
         startMinute: Number(req.body?.startMinute ?? sc.startMinute),
-        dayType: (req.body?.dayType ?? sc.dayType) as DayType,
+        dayType: normalizeDayType(req.body?.dayType ?? sc.dayType),
         season: (req.body?.season ?? sc.season) as Season,
         weather: (req.body?.weather ?? sc.weather) as WeatherCondition,
         backtrackingEnabled:
@@ -215,6 +216,7 @@ async function startServer() {
             ? req.body.backtrackingEnabled
             : sc.defaultBacktrackingEnabled,
         minSavingThresholdSec: Number(req.body?.minSavingThresholdSec ?? sc.defaultMinSavingSec),
+        backtrackHysteresisPct: Number(req.body?.backtrackHysteresisPct ?? 8),
         staleThresholdSec: Number(req.body?.staleThresholdSec ?? sc.defaultStaleThresholdSec),
         demandMultiplier: Number(req.body?.demandMultiplier ?? 1.0),
         freezeCostsAtDecisionTime: Boolean(req.body?.freezeCostsAtDecisionTime ?? false),

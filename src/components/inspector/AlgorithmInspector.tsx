@@ -319,7 +319,7 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
             className="font-semibold"
             style={{ color: cfg.backtrackingEnabled ? 'var(--gp-success)' : 'var(--gp-warning)' }}
           >
-            Backtrack {cfg.backtrackingEnabled ? `ON (≥${cfg.minSavingThresholdSec}s)` : 'OFF'}
+            Backtrack {cfg.backtrackingEnabled ? `ON (max(C, ${cfg.backtrackHysteresisPct ?? 8}%))` : 'OFF'}
           </span>
         </div>
 
@@ -351,7 +351,7 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] mb-1" style={{ color: 'var(--gp-text-muted)' }}>
-                  Day Type
+                  Day of Week
                 </label>
                 <select
                   value={cfg.dayType}
@@ -363,8 +363,13 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                     color: 'var(--gp-text-primary)',
                   }}
                 >
-                  <option value="weekday">Weekday</option>
-                  <option value="weekend">Weekend</option>
+                  <option value="monday">Monday</option>
+                  <option value="tuesday">Tuesday</option>
+                  <option value="wednesday">Wednesday</option>
+                  <option value="thursday">Thursday</option>
+                  <option value="friday">Friday</option>
+                  <option value="saturday">Saturday</option>
+                  <option value="sunday">Sunday</option>
                 </select>
               </div>
               <div>
@@ -452,18 +457,18 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
 
             <div>
               <div className="flex items-center justify-between text-[11px] mb-1">
-                <span style={{ color: 'var(--gp-text-muted)' }}>Min Return Saving Threshold</span>
+                <span style={{ color: 'var(--gp-text-muted)' }}>Adaptive Hysteresis Margin (max(C, α·ETA))</span>
                 <span className="font-semibold gp-tabular" style={{ color: 'var(--gp-text-primary)' }}>
-                  {cfg.minSavingThresholdSec}s
+                  {cfg.backtrackHysteresisPct ?? 8}%
                 </span>
               </div>
               <input
                 type="range"
-                min={10}
-                max={120}
-                step={5}
-                value={cfg.minSavingThresholdSec}
-                onChange={(e) => void updateConfig({ minSavingThresholdSec: Number(e.target.value) })}
+                min={4}
+                max={20}
+                step={1}
+                value={cfg.backtrackHysteresisPct ?? 8}
+                onChange={(e) => void updateConfig({ backtrackHysteresisPct: Number(e.target.value) })}
                 className="w-full"
               />
             </div>

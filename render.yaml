@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: geopulse-jaipur
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEOPULSE_DB_PATH
+        value: /var/data/geopulse.db
+    disk:
+      name: geopulse-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1

@@ -12,7 +12,7 @@ import type { ComparisonResult } from '../types/domain.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../../data');
-const DB_PATH = path.join(DATA_DIR, 'geopulse.db');
+const DB_PATH = process.env.GEOPULSE_DB_PATH || path.join(DATA_DIR, 'geopulse.db');
 
 export interface PersistedRunRow {
   runId: string;

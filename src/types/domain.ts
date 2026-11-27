@@ -15,7 +15,31 @@ export type ConnectionHealth = 'LIVE' | 'RECONNECTING' | 'CATCHING_UP' | 'OFFLIN
 
 export type Season = 'winter' | 'summer' | 'monsoon';
 
-export type DayType = 'weekday' | 'weekend';
+export type DayType =
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday'
+  | 'friday'
+  | 'saturday'
+  | 'sunday';
+
+export const ALL_DAYS_OF_WEEK: DayType[] = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+];
+
+export function normalizeDayType(raw: unknown): DayType {
+  const s = String(raw ?? '').toLowerCase().trim();
+  if ((ALL_DAYS_OF_WEEK as string[]).includes(s)) return s as DayType;
+  if (s === 'weekend') return 'saturday';
+  return 'tuesday';
+}
 
 export type WeatherCondition = 'clear' | 'rain' | 'heavy_monsoon' | 'scheduled_event';
 
@@ -347,23 +371,23 @@ export interface AvSimEvent {
   clockStr: string;
   timestamp: string;
   type:
-    | 'RUN_CREATED'
-    | 'WINDOW_FROZEN'
-    | 'ML_FALLBACK'
-    | 'DIJKSTRA_COMPUTED'
-    | 'EDGE_ENTERED'
-    | 'JUNCTION_ARRIVED'
-    | 'LIVE_ANOMALY_OBSERVED'
-    | 'CONGESTION_RECOVERED'
-    | 'MEMORY_REEVALUATED'
-    | 'BACKTRACK_EVALUATED'
-    | 'BACKTRACK_EXECUTED'
-    | 'CONTINUE_SELECTED'
-    | 'EDGE_SUPPRESSED'
-    | 'ROAD_CLOSED'
-    | 'ROAD_RESTORED'
-    | 'VEHICLE_STOPPED_BLOCKED'
-    | 'TRIP_COMPLETED';
+  | 'RUN_CREATED'
+  | 'WINDOW_FROZEN'
+  | 'ML_FALLBACK'
+  | 'DIJKSTRA_COMPUTED'
+  | 'EDGE_ENTERED'
+  | 'JUNCTION_ARRIVED'
+  | 'LIVE_ANOMALY_OBSERVED'
+  | 'CONGESTION_RECOVERED'
+  | 'MEMORY_REEVALUATED'
+  | 'BACKTRACK_EVALUATED'
+  | 'BACKTRACK_EXECUTED'
+  | 'CONTINUE_SELECTED'
+  | 'EDGE_SUPPRESSED'
+  | 'ROAD_CLOSED'
+  | 'ROAD_RESTORED'
+  | 'VEHICLE_STOPPED_BLOCKED'
+  | 'TRIP_COMPLETED';
   severity: 'info' | 'warning' | 'critical' | 'success';
   summary: string;
   payload: Record<string, unknown>;
@@ -371,6 +395,7 @@ export interface AvSimEvent {
 
 export interface AvRunConfig {
   scenarioId: AvScenarioId;
+  vehicleCallsign?: string;
   customOriginJunctionId?: string;
   customDestinationJunctionId?: string;
   startHour: number;
@@ -380,6 +405,7 @@ export interface AvRunConfig {
   weather: WeatherCondition;
   backtrackingEnabled: boolean;
   minSavingThresholdSec: number;
+  backtrackHysteresisPct?: number;
   staleThresholdSec: number;
   demandMultiplier: number;
   freezeCostsAtDecisionTime: boolean; // false = projected-time FIFO Dijkstra, true = frozen-cost baseline
@@ -439,6 +465,7 @@ export interface AvRunSnapshot {
 
 export interface RunListItem {
   runId: string;
+  callsign: string;
   scenarioId: AvScenarioId;
   scenarioName: string;
   status: RunStatus;
@@ -446,6 +473,27 @@ export interface RunListItem {
   backtrackingEnabled: boolean;
   createdAt: string;
   etaSec: number;
+}
+
+export interface EdgeTelemetryUpdate {
+  roadId: string;
+  currentCostSec?: number;
+  currentSpeedKmh?: number;
+  extraDelaySec?: number;
+  extraWaitSec?: number;
+  closed?: boolean;
+  closureReason?: string;
+  stale?: boolean;
+  observedAtIso?: string;
+}
+
+export interface VehicleGpsUpdate {
+  runId?: string;
+  callsign?: string;
+  lat: number;
+  lng: number;
+  headingDeg?: number;
+  speedKmh?: number;
 }
 
 export interface ComparisonRunReport {
