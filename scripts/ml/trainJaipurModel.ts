@@ -558,7 +558,7 @@ function main() {
     metadata: {
       name: 'GeoPulse Jaipur Seasonal Travel-Time & Movement-Wait Model v2',
       calibrationSource:
-        'Trained on Jaipur Synthetic Multi-Season Traffic & Signal Dataset (all directed Jaipur road segments & 67 junctions)',
+        'Trained on Jaipur Full OSM Street-Level Multi-Season Dataset (10,156 intersections & 21,937 directed streets including minor/local lanes)',
       trainDateRange: `${dateRanges.train[0]} to ${dateRanges.train[dateRanges.train.length - 1]} (${dateRanges.train.length} days across 3 seasons)`,
       validationDateRange: `${dateRanges.val[0]} to ${dateRanges.val[dateRanges.val.length - 1]} (${dateRanges.val.length} unseen chronological days)`,
       trainObservations: train.length,

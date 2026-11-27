@@ -7,10 +7,12 @@ import type {
   ComparisonResult,
   ConnectionHealth,
   DayType,
+  EdgeTelemetryUpdate,
   ModelMetadata,
   RunListItem,
   Season,
   TurnManeuver,
+  VehicleGpsUpdate,
   WeatherCondition,
 } from '../types/domain';
 
@@ -94,6 +96,36 @@ export const simulationClient = {
 
   async listRuns(): Promise<{ activeRunId: string | null; runs: RunListItem[] }> {
     return fetchJson('/api/v1/runs');
+  },
+
+  async deleteRun(runId: string): Promise<{ deleted: boolean; activeRunId: string | null }> {
+    return fetchJson(`/api/v1/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+  },
+
+  async listFleet(): Promise<{ activeRunId: string | null; vehicles: Array<Record<string, unknown>> }> {
+    return fetchJson('/api/v1/fleet');
+  },
+
+  async listComparisons(): Promise<{ comparisons: Array<{ id: number; scenarioId: string; configSummary: string; timeSavedSec: number; verdict: string; createdAt: string; result: ComparisonResult }> }> {
+    return fetchJson('/api/v1/comparisons');
+  },
+
+  async ingestEdgeTelemetry(
+    updates: EdgeTelemetryUpdate[],
+    runId?: string,
+    source = 'ui-edge-feed'
+  ): Promise<{ applied: number; snapshot: AvRunSnapshot }> {
+    return fetchJson('/api/v1/telemetry/edge-updates', {
+      method: 'POST',
+      body: JSON.stringify({ runId, source, updates }),
+    });
+  },
+
+  async ingestVehicleGps(update: VehicleGpsUpdate): Promise<AvRunSnapshot> {
+    return fetchJson('/api/v1/telemetry/vehicle-gps', {
+      method: 'POST',
+      body: JSON.stringify(update),
+    });
   },
 
   async createRun(config: Partial<AvRunConfig>): Promise<AvRunSnapshot> {

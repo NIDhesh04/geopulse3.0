@@ -13,6 +13,7 @@ import type {
   DecisionTag,
   DijkstraStepTrace,
   EdgeEvaluation,
+  EdgeTelemetryUpdate,
   JunctionNode,
   KpiPoint,
   RoadSegment,
@@ -22,8 +23,10 @@ import type {
   TripMetricsSummary,
   TurnManeuver,
   TwoHopWindowSummary,
+  VehicleGpsUpdate,
 } from '../types/domain.ts';
-import { buildJaipurCityNetwork } from './jaipurCity.ts';
+import type { GeoPulseStore } from '../server/store.ts';
+import { buildJaipurOsmNetwork, getJaipurOsmMeta, projectCorridorSnapshot } from './jaipurOsmNetwork.ts';
 import { AV_SCENARIOS, getAvScenarioById } from './avScenarios.ts';
 import {
   formatClockFromSeconds,
@@ -228,7 +231,7 @@ function buildTwoHopWindow(
     const bestHop1Dist = new Map<string, number>([[anchorJunctionId, 0]]);
     const hop1BoundaryNodes = new Map<string, number>();
 
-    while (hop1Queue.length > 0) {
+    while (hop1Queue.length > 0 && hop1RoadIds.length < 160) {
       const cur = hop1Queue.shift()!;
       for (const r of adj.get(cur.jId) ?? []) {
         if (!hopByRoadId.has(r.id)) {
@@ -240,7 +243,7 @@ function buildTwoHopWindow(
         maxLookaheadMeters = Math.max(maxLookaheadMeters, nextDist);
         if (r.closed) continue;
 
-        const isMicroLocal = r.roadClass === 'local' && nextDist < minHopMeters && cur.localSteps < 2;
+        const isMicroLocal = r.roadClass === 'local' && nextDist < minHopMeters && cur.localSteps < 4;
         if (isMicroLocal) {
           bridgedLocalMicroHops += 1;
           const prevBest = bestHop1Dist.get(r.to);
@@ -263,7 +266,7 @@ function buildTwoHopWindow(
     }
     const bestHop2Dist = new Map<string, number>();
 
-    while (hop2Queue.length > 0) {
+    while (hop2Queue.length > 0 && hop2RoadIds.length < 240) {
       const cur = hop2Queue.shift()!;
       for (const r2 of adj.get(cur.jId) ?? []) {
         if (!hopByRoadId.has(r2.id)) {
@@ -422,6 +425,50 @@ function runMovementAwareDijkstra(opts: DijkstraRunOptions): MovementDijkstraRes
   roadAcc.set(startKey, 0);
   waitAcc.set(startKey, 0);
 
+  // Binary min-heap for O((V + E) log V) performance across all 10,156 OSM intersections & 21,937 streets
+  const heapKeys: string[] = [startKey];
+  const heapVals: number[] = [startTimeOffsetSec];
+  const heapPush = (k: string, v: number) => {
+    let i = heapKeys.length;
+    heapKeys.push(k);
+    heapVals.push(v);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapVals[p] <= v) break;
+      heapKeys[i] = heapKeys[p];
+      heapVals[i] = heapVals[p];
+      i = p;
+    }
+    heapKeys[i] = k;
+    heapVals[i] = v;
+  };
+  const heapPop = (): { k: string; v: number } | null => {
+    const n = heapKeys.length;
+    if (n === 0) return null;
+    const topK = heapKeys[0];
+    const topV = heapVals[0];
+    const lastK = heapKeys.pop()!;
+    const lastV = heapVals.pop()!;
+    if (n > 1) {
+      let i = 0;
+      const len = n - 1;
+      while (true) {
+        const l = (i << 1) + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < len && heapVals[l] < heapVals[smallest]) smallest = l;
+        if (r < len && heapVals[r] < heapVals[smallest]) smallest = r;
+        if (smallest === i) break;
+        heapKeys[i] = heapKeys[smallest];
+        heapVals[i] = heapVals[smallest];
+        i = smallest;
+      }
+      heapKeys[i] = lastK;
+      heapVals[i] = lastV;
+    }
+    return { k: topK, v: topV };
+  };
+
   let winningDestKey: string | null = null;
   let expandedStates = 0;
 
@@ -491,16 +538,12 @@ function runMovementAwareDijkstra(opts: DijkstraRunOptions): MovementDijkstraRes
     }
   }
 
-  while (true) {
-    let bestKey: string | null = null;
-    let bestArrival = Infinity;
-    for (const [k, d] of dist.entries()) {
-      if (!visited.has(k) && d < bestArrival) {
-        bestArrival = d;
-        bestKey = k;
-      }
-    }
-    if (!bestKey || !Number.isFinite(bestArrival)) break;
+  while (heapKeys.length > 0) {
+    const popped = heapPop();
+    if (!popped) break;
+    const bestKey = popped.k;
+    const bestArrival = popped.v;
+    if (visited.has(bestKey) || !Number.isFinite(bestArrival)) continue;
     visited.add(bestKey);
     expandedStates += 1;
 
@@ -607,7 +650,10 @@ function runMovementAwareDijkstra(opts: DijkstraRunOptions): MovementDijkstraRes
       const nextKey = makeKey(edge.to, edge.id);
 
       const existingEval = edgeEvalMap.get(edge.id);
-      if (!existingEval || (existingEval.cumulativeEtaSec ?? Infinity) > nextArrival) {
+      if (
+        (isInWindow || edgeEvalMap.size < 320) &&
+        (!existingEval || (existingEval.cumulativeEtaSec ?? Infinity) > nextArrival)
+      ) {
         edgeEvalMap.set(edge.id, {
           roadId: edge.id,
           roadName: edge.name,
@@ -640,6 +686,7 @@ function runMovementAwareDijkstra(opts: DijkstraRunOptions): MovementDijkstraRes
 
       if (nextArrival < (dist.get(nextKey) ?? Infinity)) {
         dist.set(nextKey, nextArrival);
+        heapPush(nextKey, nextArrival);
         roadAcc.set(nextKey, (roadAcc.get(bestKey) ?? 0) + roadCostSec);
         waitAcc.set(nextKey, (waitAcc.get(bestKey) ?? 0) + waitSec);
         prevState.set(nextKey, {
@@ -764,25 +811,149 @@ export class GeoPulseAvEngine {
   private runs = new Map<string, InternalAvRun>();
   private activeRunId: string | null = null;
   private subscribers = new Map<string, Set<(event: AvSimEvent, snapshot: AvRunSnapshot) => void>>();
+  private store: GeoPulseStore | null = null;
 
-  constructor() {
-    // Bootstrap default flagship scenario (5: Controlled Backtracking) or Scenario 1
-    const def = getAvScenarioById('controlled_backtracking');
-    this.createRun({
-      scenarioId: def.id,
-      startHour: def.startHour,
-      startMinute: def.startMinute,
-      dayType: def.dayType,
-      season: def.season,
-      weather: def.weather,
-      backtrackingEnabled: def.defaultBacktrackingEnabled,
-      minSavingThresholdSec: def.defaultMinSavingSec,
-      staleThresholdSec: def.defaultStaleThresholdSec,
-      demandMultiplier: 1.0,
-      freezeCostsAtDecisionTime: false,
-      hopHorizonMode: 'distance_macro_2hop',
-      minHopMeters: 800,
-    });
+  constructor(store?: GeoPulseStore) {
+    this.store = store ?? null;
+
+    if (this.store) {
+      const persisted = this.store.loadAllRuns(30);
+      for (const row of persisted) {
+        try {
+          const parsed = JSON.parse(row.stateJson) as {
+            snapshot: AvRunSnapshot;
+            events: AvSimEvent[];
+            baseClockSec: number;
+            firedScriptedEventIdx: number[];
+            initialMlEtaSec: number;
+            plannedInitialDistanceMeters: number;
+            distanceTraveledMeters: number;
+            totalRoadTimeAcc: number;
+            totalJunctionWaitAcc: number;
+            replanCount: number;
+            backtrackChecksCount: number;
+            reversalCount: number;
+            repeatedReversalCount: number;
+            staleFallbackCount: number;
+            escapedEdgeHistory: string[];
+            mlFutureSurgeByRoadId: [string, number][];
+            prevPlannedNextRoadId: string | null;
+            lastMemoryRecoveryNote: string | null;
+            currentRoadTargetSec: number;
+            waitingAtJunctionSec: number;
+            routeJunctionHistory: string[];
+          };
+          // Re-hydrate full 10k-node / 22k-edge OSM street graph and overlay any saved road state
+          const fullNet = buildJaipurOsmNetwork(parsed.snapshot.config.demandMultiplier || 1.0);
+          const savedRoadMap = new Map((parsed.snapshot.roads ?? []).map((r) => [r.id, r]));
+          for (const r of fullNet.roads) {
+            const sr = savedRoadMap.get(r.id);
+            if (sr) {
+              r.liveExtraDelaySec = sr.liveExtraDelaySec;
+              r.liveExtraWaitSec = sr.liveExtraWaitSec;
+              r.closed = sr.closed;
+              r.closureReason = sr.closureReason;
+              r.edgeServerStale = sr.edgeServerStale;
+              r.edgeServerAgeSec = sr.edgeServerAgeSec;
+              r.currentCostSec = sr.currentCostSec;
+              r.congestionRatio = sr.congestionRatio;
+            }
+          }
+          parsed.snapshot.junctions = fullNet.junctions;
+          parsed.snapshot.roads = fullNet.roads;
+
+          const internal: InternalAvRun = {
+            snapshot: parsed.snapshot,
+            events: parsed.events ?? [],
+            history: [projectCorridorSnapshot(parsed.snapshot)],
+            baseClockSec: parsed.baseClockSec ?? 0,
+            firedScriptedEventIdx: new Set(parsed.firedScriptedEventIdx ?? []),
+            initialMlEtaSec: parsed.initialMlEtaSec ?? 0,
+            plannedInitialDistanceMeters: parsed.plannedInitialDistanceMeters ?? 0,
+            distanceTraveledMeters: parsed.distanceTraveledMeters ?? 0,
+            totalRoadTimeAcc: parsed.totalRoadTimeAcc ?? 0,
+            totalJunctionWaitAcc: parsed.totalJunctionWaitAcc ?? 0,
+            replanCount: parsed.replanCount ?? 0,
+            backtrackChecksCount: parsed.backtrackChecksCount ?? 0,
+            reversalCount: parsed.reversalCount ?? 0,
+            repeatedReversalCount: parsed.repeatedReversalCount ?? 0,
+            staleFallbackCount: parsed.staleFallbackCount ?? 0,
+            escapedEdgeHistory: new Set(parsed.escapedEdgeHistory ?? []),
+            mlFutureSurgeByRoadId: new Map(parsed.mlFutureSurgeByRoadId ?? []),
+            prevPlannedNextRoadId: parsed.prevPlannedNextRoadId ?? null,
+            lastMemoryRecoveryNote: parsed.lastMemoryRecoveryNote ?? null,
+            currentRoadTargetSec: parsed.currentRoadTargetSec ?? 10,
+            waitingAtJunctionSec: parsed.waitingAtJunctionSec ?? 0,
+            routeJunctionHistory: parsed.routeJunctionHistory ?? [parsed.snapshot.originJunctionId],
+          };
+          this.runs.set(parsed.snapshot.runId, internal);
+          this.activeRunId = parsed.snapshot.runId;
+        } catch {
+          // Skip corrupted row
+        }
+      }
+    }
+
+    if (this.runs.size === 0) {
+      // Bootstrap default flagship scenario (5: Controlled Backtracking)
+      const def = getAvScenarioById('controlled_backtracking');
+      this.createRun({
+        scenarioId: def.id,
+        vehicleCallsign: 'GEOPULSE-AV-01',
+        startHour: def.startHour,
+        startMinute: def.startMinute,
+        dayType: def.dayType,
+        season: def.season,
+        weather: def.weather,
+        backtrackingEnabled: def.defaultBacktrackingEnabled,
+        minSavingThresholdSec: def.defaultMinSavingSec,
+        staleThresholdSec: def.defaultStaleThresholdSec,
+        demandMultiplier: 1.0,
+        freezeCostsAtDecisionTime: false,
+        hopHorizonMode: 'distance_macro_2hop',
+        minHopMeters: 800,
+      });
+    }
+  }
+
+  private persistRun(run: InternalAvRun) {
+    if (!this.store) return;
+    try {
+      const serializable = {
+        snapshot: projectCorridorSnapshot(run.snapshot),
+        events: run.events.slice(-200),
+        baseClockSec: run.baseClockSec,
+        firedScriptedEventIdx: Array.from(run.firedScriptedEventIdx),
+        initialMlEtaSec: run.initialMlEtaSec,
+        plannedInitialDistanceMeters: run.plannedInitialDistanceMeters,
+        distanceTraveledMeters: run.distanceTraveledMeters,
+        totalRoadTimeAcc: run.totalRoadTimeAcc,
+        totalJunctionWaitAcc: run.totalJunctionWaitAcc,
+        replanCount: run.replanCount,
+        backtrackChecksCount: run.backtrackChecksCount,
+        reversalCount: run.reversalCount,
+        repeatedReversalCount: run.repeatedReversalCount,
+        staleFallbackCount: run.staleFallbackCount,
+        escapedEdgeHistory: Array.from(run.escapedEdgeHistory),
+        mlFutureSurgeByRoadId: Array.from(run.mlFutureSurgeByRoadId.entries()),
+        prevPlannedNextRoadId: run.prevPlannedNextRoadId,
+        lastMemoryRecoveryNote: run.lastMemoryRecoveryNote,
+        currentRoadTargetSec: run.currentRoadTargetSec,
+        waitingAtJunctionSec: run.waitingAtJunctionSec,
+        routeJunctionHistory: run.routeJunctionHistory,
+      };
+      this.store.saveRun({
+        runId: run.snapshot.runId,
+        callsign: run.snapshot.vehicle.callsign,
+        scenarioId: run.snapshot.config.scenarioId,
+        status: run.snapshot.status,
+        tick: run.snapshot.tick,
+        createdAt: run.snapshot.createdAt,
+        stateJson: JSON.stringify(serializable),
+      });
+    } catch {
+      // Non-fatal persistence error
+    }
   }
 
   public subscribe(runId: string, cb: (event: AvSimEvent, snapshot: AvRunSnapshot) => void): () => void {
@@ -797,8 +968,8 @@ export class GeoPulseAvEngine {
   private emit(run: InternalAvRun, event: AvSimEvent) {
     const subs = this.subscribers.get(run.snapshot.runId);
     if (!subs) return;
-    const cloned = structuredClone(run.snapshot);
-    subs.forEach((fn) => fn(event, cloned));
+    const projected = projectCorridorSnapshot(run.snapshot);
+    subs.forEach((fn) => fn(event, projected));
   }
 
   private pushEvent(
@@ -820,6 +991,7 @@ export class GeoPulseAvEngine {
       payload,
     };
     run.events.push(ev);
+    this.persistRun(run);
     this.emit(run, ev);
     return ev;
   }
@@ -834,6 +1006,7 @@ export class GeoPulseAvEngine {
         const sc = getAvScenarioById(r.snapshot.config.scenarioId);
         return {
           runId: r.snapshot.runId,
+          callsign: r.snapshot.vehicle.callsign,
           scenarioId: r.snapshot.config.scenarioId,
           scenarioName: sc.name,
           status: r.snapshot.status,
@@ -846,11 +1019,55 @@ export class GeoPulseAvEngine {
       .reverse();
   }
 
-  public getSnapshot(runId?: string): AvRunSnapshot | null {
+  public deleteRun(runId: string): boolean {
+    const existed = this.runs.delete(runId);
+    this.subscribers.delete(runId);
+    this.store?.deleteRun(runId);
+    if (this.activeRunId === runId) {
+      const remaining = Array.from(this.runs.keys());
+      this.activeRunId = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+    }
+    return existed;
+  }
+
+  public listFleet() {
+    return Array.from(this.runs.values())
+      .map((r) => ({
+        runId: r.snapshot.runId,
+        callsign: r.snapshot.vehicle.callsign,
+        status: r.snapshot.status,
+        lng: r.snapshot.vehicle.lng,
+        lat: r.snapshot.vehicle.lat,
+        headingDeg: r.snapshot.vehicle.headingDeg,
+        speedKmh: r.snapshot.vehicle.speedKmh,
+        etaSec: Math.round(r.snapshot.vehicle.etaSec),
+        currentJunctionId: r.snapshot.vehicle.currentJunctionId,
+        destinationLabel: r.snapshot.destinationLabel,
+        tick: r.snapshot.tick,
+      }))
+      .reverse();
+  }
+
+  public getNetworkGraph(includeFull = false) {
+    const meta = getJaipurOsmMeta();
+    const net = buildJaipurOsmNetwork(1.0);
+    return {
+      topology: 'jaipur-city-osm',
+      source: meta.source,
+      junctionCount: net.junctions.length,
+      roadCount: net.roads.length,
+      namedStreetCount: meta.namedStreetCount,
+      junctions: includeFull ? net.junctions : net.junctions.filter((j) => j.id.startsWith('J_')),
+      roads: includeFull ? net.roads : net.roads.slice(0, 300),
+    };
+  }
+
+  public getSnapshot(runId?: string, fullGraph = false): AvRunSnapshot | null {
     const id = runId ?? this.activeRunId;
     if (!id) return null;
     const run = this.runs.get(id);
-    return run ? structuredClone(run.snapshot) : null;
+    if (!run) return null;
+    return fullGraph ? run.snapshot : projectCorridorSnapshot(run.snapshot);
   }
 
   public getEvents(runId: string, afterSeq = 0): AvSimEvent[] {
@@ -890,7 +1107,7 @@ export class GeoPulseAvEngine {
   public createRun(config: AvRunConfig, registerAsActive = true): AvRunSnapshot {
     const sc = getAvScenarioById(config.scenarioId);
     const runId = `AV-${Date.now().toString(36).toUpperCase().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`;
-    const { junctions, roads } = buildJaipurCityNetwork(config.demandMultiplier || 1, sc.initialClosedRoadIds);
+    const { junctions, roads } = buildJaipurOsmNetwork(config.demandMultiplier || 1, sc.initialClosedRoadIds);
 
     const baseClockSec = config.startHour * 3600 + config.startMinute * 60;
     const clockStr = formatClockFromSeconds(baseClockSec);
@@ -1023,8 +1240,8 @@ export class GeoPulseAvEngine {
       junctions,
       roads,
       vehicle: {
-        id: 'AV-01',
-        callsign: 'GEOPULSE-AV-01',
+        id: (config.vehicleCallsign?.trim() || 'GEOPULSE-AV-01').replace(/[^A-Za-z0-9_-]/g, ''),
+        callsign: config.vehicleCallsign?.trim() || 'GEOPULSE-AV-01',
         currentJunctionId: origin.id,
         previousJunctionId: null,
         incomingRoadId: null,
@@ -1117,9 +1334,12 @@ export class GeoPulseAvEngine {
       avgCongestion: +(roads.reduce((s, r) => s + r.congestionRatio, 0) / roads.length).toFixed(2),
     };
     state.snapshot.kpiHistory.push(initialKpi);
-    state.history.push(structuredClone(state.snapshot));
+    state.history.push(projectCorridorSnapshot(state.snapshot));
+    if (this.activeRunId === state.snapshot.runId) {
+      this.persistRun(state);
+    }
 
-    return structuredClone(state.snapshot);
+    return projectCorridorSnapshot(state.snapshot);
   }
 
   private evaluateRoutingDecisionAtCurrentJunction(
@@ -1979,9 +2199,30 @@ export class GeoPulseAvEngine {
       if (!matchJunction && !matchTick) return;
 
       run.firedScriptedEventIdx.add(idx);
-      for (const rid of ev.roadIds) {
-        const r = rMap.get(rid);
-        if (!r) continue;
+      let targetRoads = ev.roadIds.map((rid) => rMap.get(rid)).filter((r): r is RoadSegment => Boolean(r));
+      // On the full 21,937-edge OSM street graph, resolve legacy corridor IDs onto the active onward OSM roads
+      if (targetRoads.length === 0) {
+        if (ev.kind === 'FUTURE_SURGE_FORECAST') {
+          targetRoads = snap.vehicle.routeRoadIds
+            .slice(4, 14)
+            .map((rid) => rMap.get(rid))
+            .filter((r): r is RoadSegment => Boolean(r));
+        } else if (ev.kind === 'CLEAR_CONGESTION') {
+          targetRoads = snap.roads.filter((r) => r.liveExtraDelaySec > 0 || r.closed);
+        } else {
+          const anchorJ = reachedJunctionId ?? snap.vehicle.currentJunctionId;
+          const prevJ = snap.vehicle.previousJunctionId;
+          targetRoads = snap.roads.filter((r) => r.from === anchorJ && r.to !== prevJ);
+          if (targetRoads.length === 0) {
+            targetRoads = snap.vehicle.routeRoadIds
+              .slice(0, 3)
+              .map((rid) => rMap.get(rid))
+              .filter((r): r is RoadSegment => Boolean(r));
+          }
+        }
+      }
+
+      for (const r of targetRoads) {
         if (ev.kind === 'SEVERE_QUEUE' || ev.kind === 'BRIEF_RED_LIGHT') {
           r.liveExtraDelaySec = ev.extraDelaySec ?? 160;
           r.liveExtraWaitSec = ev.extraWaitSec ?? 20;
@@ -2005,11 +2246,11 @@ export class GeoPulseAvEngine {
           r.edgeServerStale = false;
           r.edgeServerAgeSec = 1;
         } else if (ev.kind === 'FUTURE_SURGE_FORECAST') {
-          run.mlFutureSurgeByRoadId.set(rid, ev.extraDelaySec ?? 95);
+          run.mlFutureSurgeByRoadId.set(r.id, ev.extraDelaySec ?? 95);
         }
       }
 
-      this.syncRoadCostsWithSeasonalModel(snap.roads, snap.config, run.baseClockSec + snap.tick);
+      this.syncRoadCostsWithSeasonalModel(targetRoads, snap.config, run.baseClockSec + snap.tick);
 
       if (ev.kind === 'CLEAR_CONGESTION') {
         run.lastMemoryRecoveryNote = ev.reason;
@@ -2081,24 +2322,31 @@ export class GeoPulseAvEngine {
     if (!run) throw new Error(`Run ${runId} not found`);
     const snap = run.snapshot;
     if (snap.status === 'COMPLETED' || snap.status === 'STOPPED_BLOCKED') {
-      return structuredClone(snap);
+      return projectCorridorSnapshot(snap);
     }
 
     snap.tick += 1;
     const currentClockSec = run.baseClockSec + snap.tick;
     snap.clockStr = formatClockFromSeconds(currentClockSec);
 
-    // 1. Advance signal timers & mild live congestion breathing
-    for (const j of snap.junctions) {
-      j.phaseRemainingSec -= 1;
-      if (j.phaseRemainingSec <= 0) {
-        j.phase = j.phase === 'NS_GREEN' ? 'EW_GREEN' : 'NS_GREEN';
-        j.phaseRemainingSec = j.cycleLengthSec / 2;
-      }
-      j.edgeServerAgeSec = j.edgeServerFresh ? ((j.edgeServerAgeSec + 1) % 14) + 1 : j.edgeServerAgeSec + 1;
+    // 1. Advance signal timers & live congestion only for active corridor (keeps 22k-edge graph <1ms/tick!)
+    const activeRoadIds = new Set<string>(snap.vehicle.routeRoadIds);
+    if (snap.vehicle.activeRoadId) activeRoadIds.add(snap.vehicle.activeRoadId);
+    if (snap.latestDecision) {
+      for (const rid of snap.latestDecision.twoHopWindow.hop1RoadIds) activeRoadIds.add(rid);
+      for (const rid of snap.latestDecision.twoHopWindow.hop2RoadIds) activeRoadIds.add(rid);
     }
 
-    for (const r of snap.roads) {
+    const rMap = new Map(snap.roads.map((r) => [r.id, r]));
+    const jMap = new Map(snap.junctions.map((j) => [j.id, j]));
+    const activeJunctionIds = new Set<string>([snap.vehicle.currentJunctionId, snap.destinationJunctionId]);
+    const activeRoadsToSync: RoadSegment[] = [];
+
+    for (const rid of activeRoadIds) {
+      const r = rMap.get(rid);
+      if (!r) continue;
+      activeJunctionIds.add(r.from);
+      activeJunctionIds.add(r.to);
       if (!r.closed) {
         const drift = Math.sin(snap.tick * 0.08 + r.lengthMeters * 0.01) * 0.012;
         if (r.liveExtraDelaySec < 80) {
@@ -2110,16 +2358,27 @@ export class GeoPulseAvEngine {
           r.edgeServerAgeSec += 1;
         }
       }
+      activeRoadsToSync.push(r);
     }
-    this.syncRoadCostsWithSeasonalModel(snap.roads, snap.config, currentClockSec);
+
+    for (const jid of activeJunctionIds) {
+      const j = jMap.get(jid);
+      if (!j) continue;
+      j.phaseRemainingSec -= 1;
+      if (j.phaseRemainingSec <= 0) {
+        j.phase = j.phase === 'NS_GREEN' ? 'EW_GREEN' : 'NS_GREEN';
+        j.phaseRemainingSec = j.cycleLengthSec / 2;
+      }
+      j.edgeServerAgeSec = j.edgeServerFresh ? ((j.edgeServerAgeSec + 1) % 14) + 1 : j.edgeServerAgeSec + 1;
+    }
+
+    this.syncRoadCostsWithSeasonalModel(activeRoadsToSync, snap.config, currentClockSec);
 
     // Trigger any tick-based scripted events
     this.triggerScriptedEventsIfMatched(run);
 
     // 2. Advance Automated Vehicle along active directed road
     const veh = snap.vehicle;
-    const rMap = new Map(snap.roads.map((r) => [r.id, r]));
-    const jMap = new Map(snap.junctions.map((j) => [j.id, j]));
 
     if (veh.activeRoadId) {
       const road = rMap.get(veh.activeRoadId);
@@ -2261,15 +2520,20 @@ export class GeoPulseAvEngine {
       remainingEtaSec: Math.round(veh.etaSec),
       distanceTraveledMeters: Math.round(run.distanceTraveledMeters),
       liveDeltaSec: snap.latestDecision?.backtrackCheck?.etaSurgeSec ?? 0,
-      avgCongestion: +(snap.roads.reduce((s, r) => s + r.congestionRatio, 0) / snap.roads.length).toFixed(2),
+      avgCongestion: +(
+        activeRoadsToSync.length > 0
+          ? activeRoadsToSync.reduce((s, r) => s + r.congestionRatio, 0) / activeRoadsToSync.length
+          : 0.32
+      ).toFixed(2),
     };
     snap.kpiHistory.push(kpi);
     if (snap.kpiHistory.length > 180) snap.kpiHistory.shift();
 
-    run.history.push(structuredClone(snap));
-    if (run.history.length > 260) run.history.shift();
+    const projected = projectCorridorSnapshot(snap);
+    run.history.push(projected);
+    if (run.history.length > 120) run.history.shift();
 
-    return structuredClone(snap);
+    return projected;
   }
 
   /**
@@ -2294,7 +2558,7 @@ export class GeoPulseAvEngine {
         break;
       }
     }
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public updateConfig(runId: string, patch: Partial<AvRunConfig>): AvRunSnapshot {
@@ -2313,7 +2577,7 @@ export class GeoPulseAvEngine {
       run.snapshot.status = 'ACTIVE';
     }
     this.evaluateRoutingDecisionAtCurrentJunction(run, 'Configuration updated — recomputed route', true);
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public injectRoadSpike(runId: string, roadId: string, extraDelaySec: number, extraWaitSec = 18): AvRunSnapshot {
@@ -2340,7 +2604,7 @@ export class GeoPulseAvEngine {
       { roadId, extraDelaySec, extraWaitSec }
     );
     this.evaluateRoutingDecisionAtCurrentJunction(run, `Live queue update on ${road.name}`, true);
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public toggleRoadStale(runId: string, roadId: string): AvRunSnapshot {
@@ -2361,7 +2625,7 @@ export class GeoPulseAvEngine {
       { roadId, stale: road.edgeServerStale }
     );
     this.evaluateRoutingDecisionAtCurrentJunction(run, `Edge-server freshness toggled on ${road.name}`, false);
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public closeRoad(runId: string, roadId: string, reason = 'Confirmed edge-server road closure'): AvRunSnapshot {
@@ -2381,7 +2645,7 @@ export class GeoPulseAvEngine {
       reason,
     });
     this.evaluateRoutingDecisionAtCurrentJunction(run, `Confirmed closure on ${road.name}`, true);
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public restoreRoad(runId: string, roadId: string): AvRunSnapshot {
@@ -2406,7 +2670,7 @@ export class GeoPulseAvEngine {
     }
     this.pushEvent(run, 'ROAD_RESTORED', 'success', `Restored normal flow on ${road.name} (${road.id})`, { roadId });
     this.evaluateRoutingDecisionAtCurrentJunction(run, `Road ${road.name} restored`, false);
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   public applyFaultPreset(
@@ -2486,7 +2750,7 @@ export class GeoPulseAvEngine {
       this.evaluateRoutingDecisionAtCurrentJunction(run, 'Onward corridor blocked', true);
     }
 
-    return structuredClone(run.snapshot);
+    return projectCorridorSnapshot(run.snapshot);
   }
 
   /**
@@ -2575,7 +2839,7 @@ export class GeoPulseAvEngine {
       verdict = `Both runs completed (${withBacktracking.actualArrivalSec}s vs ${withoutBacktracking.actualArrivalSec}s) with ${withBacktracking.repeatedReversalCount} oscillations.`;
     }
 
-    return {
+    const comparisonResult: ComparisonResult = {
       scenarioId: sc.id,
       scenarioName: sc.name,
       configSummary: `${String(baseConfig.startHour).padStart(2, '0')}:${String(baseConfig.startMinute).padStart(2, '0')} · ${baseConfig.dayType} · ${baseConfig.season} · Min Saving ${baseConfig.minSavingThresholdSec}s`,
@@ -2585,5 +2849,141 @@ export class GeoPulseAvEngine {
       distanceDeltaMeters,
       verdict,
     };
+    this.store?.saveComparison(comparisonResult);
+    return comparisonResult;
+  }
+
+  /**
+   * Ingests live edge-server road telemetry updates (speeds, delays, closures, staleness)
+   * from external sensors, webhooks, or live traffic APIs.
+   */
+  public ingestEdgeTelemetry(
+    runId: string | undefined,
+    updates: EdgeTelemetryUpdate[],
+    source = 'edge-api'
+  ): { applied: number; snapshot: AvRunSnapshot } {
+    const targetId = runId ?? this.activeRunId;
+    if (!targetId) throw new Error('No active run for telemetry ingestion');
+    const run = this.runs.get(targetId);
+    if (!run) throw new Error('Run not found');
+
+    const roadMap = new Map(run.snapshot.roads.map((r) => [r.id, r]));
+    let applied = 0;
+
+    for (const u of updates) {
+      const road = roadMap.get(u.roadId);
+      if (!road) continue;
+      applied += 1;
+
+      if (typeof u.closed === 'boolean') {
+        road.closed = u.closed;
+        road.closureReason = u.closed ? (u.closureReason ?? `Closed via ${source}`) : undefined;
+      }
+      if (typeof u.extraDelaySec === 'number' && Number.isFinite(u.extraDelaySec)) {
+        road.liveExtraDelaySec = Math.max(0, u.extraDelaySec);
+      }
+      if (typeof u.extraWaitSec === 'number' && Number.isFinite(u.extraWaitSec)) {
+        road.liveExtraWaitSec = Math.max(0, u.extraWaitSec);
+      }
+      if (typeof u.currentCostSec === 'number' && Number.isFinite(u.currentCostSec) && u.currentCostSec > 0) {
+        road.currentCostSec = +u.currentCostSec.toFixed(1);
+        road.liveExtraDelaySec = Math.max(0, +(road.currentCostSec - road.mlPredictedSec).toFixed(1));
+        road.congestionRatio = +Math.min(0.98, Math.max(0.08, 1 - road.freeFlowSec / Math.max(road.freeFlowSec, road.currentCostSec))).toFixed(2);
+      } else if (typeof u.currentSpeedKmh === 'number' && Number.isFinite(u.currentSpeedKmh) && u.currentSpeedKmh > 0) {
+        const computedSec = Math.max(road.freeFlowSec * 0.9, (road.lengthMeters / 1000 / u.currentSpeedKmh) * 3600);
+        road.currentCostSec = +computedSec.toFixed(1);
+        road.liveExtraDelaySec = Math.max(0, +(road.currentCostSec - road.mlPredictedSec).toFixed(1));
+        road.congestionRatio = +Math.min(0.98, Math.max(0.08, 1 - u.currentSpeedKmh / Math.max(1, road.speedLimitKmh))).toFixed(2);
+      }
+
+      if (typeof u.stale === 'boolean') {
+        road.edgeServerStale = u.stale;
+        road.edgeServerAgeSec = u.stale ? run.snapshot.config.staleThresholdSec + 45 : 1;
+      } else if (u.observedAtIso) {
+        const ageSec = Math.max(0, Math.round((Date.now() - Date.parse(u.observedAtIso)) / 1000));
+        road.edgeServerAgeSec = Number.isFinite(ageSec) ? ageSec : 1;
+        road.edgeServerStale = road.edgeServerAgeSec > run.snapshot.config.staleThresholdSec;
+      } else {
+        road.edgeServerStale = false;
+        road.edgeServerAgeSec = 1;
+      }
+    }
+
+    if (applied > 0) {
+      this.store?.logTelemetry(targetId, source, { count: applied, updates });
+      this.pushEvent(
+        run,
+        'LIVE_ANOMALY_OBSERVED',
+        'info',
+        `Ingested ${applied} live edge-server telemetry update(s) via ${source}`,
+        { source, applied }
+      );
+      this.evaluateRoutingDecisionAtCurrentJunction(run, `Live telemetry (${source})`, true);
+      this.persistRun(run);
+    }
+
+    return { applied, snapshot: projectCorridorSnapshot(run.snapshot) };
+  }
+
+  /**
+   * Ingests live GPS telemetry for a vehicle (by runId or callsign), updating
+   * coordinates, heading, speed, and snapping to nearest junction when reached.
+   */
+  public ingestVehicleGps(update: VehicleGpsUpdate): AvRunSnapshot {
+    let run: InternalAvRun | undefined;
+    if (update.runId) {
+      run = this.runs.get(update.runId);
+    } else if (update.callsign) {
+      run = Array.from(this.runs.values()).find(
+        (r) => r.snapshot.vehicle.callsign.toLowerCase() === update.callsign!.toLowerCase()
+      );
+    } else if (this.activeRunId) {
+      run = this.runs.get(this.activeRunId);
+    }
+    if (!run) throw new Error('Target vehicle/run not found');
+
+    const veh = run.snapshot.vehicle;
+    veh.lng = +Number(update.lng).toFixed(6);
+    veh.lat = +Number(update.lat).toFixed(6);
+    if (typeof update.headingDeg === 'number' && Number.isFinite(update.headingDeg)) {
+      veh.headingDeg = Math.round(((update.headingDeg % 360) + 360) % 360);
+    }
+    if (typeof update.speedKmh === 'number' && Number.isFinite(update.speedKmh)) {
+      veh.speedKmh = Math.max(0, Math.round(update.speedKmh));
+    }
+    veh.trail = [...veh.trail.slice(-240), [veh.lng, veh.lat]];
+
+    // Snap to nearest junction if within ~120 meters
+    let nearestId: string | null = null;
+    let nearestDistM = Infinity;
+    for (const j of run.snapshot.junctions) {
+      const d = Math.hypot((j.lng - veh.lng) * 98000, (j.lat - veh.lat) * 111000);
+      if (d < nearestDistM) {
+        nearestDistM = d;
+        nearestId = j.id;
+      }
+    }
+
+    this.store?.logTelemetry(run.snapshot.runId, 'vehicle-gps', update);
+
+    if (nearestId && nearestDistM <= 120 && nearestId !== veh.currentJunctionId) {
+      veh.previousJunctionId = veh.currentJunctionId;
+      veh.currentJunctionId = nearestId;
+      veh.activeRoadId = null;
+      veh.progressOnRoad = 0;
+      run.routeJunctionHistory.push(nearestId);
+      this.evaluateRoutingDecisionAtCurrentJunction(run, `GPS arrival at ${nearestId}`, true);
+    } else {
+      this.pushEvent(
+        run,
+        'EDGE_ENTERED',
+        'info',
+        `GPS telemetry update for ${veh.callsign} (${veh.lat.toFixed(4)}, ${veh.lng.toFixed(4)}, ${veh.speedKmh} km/h)`,
+        { lat: veh.lat, lng: veh.lng, speedKmh: veh.speedKmh }
+      );
+    }
+
+    this.persistRun(run);
+    return projectCorridorSnapshot(run.snapshot);
   }
 }

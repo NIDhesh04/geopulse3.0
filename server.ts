@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GeoPulseAvEngine } from './src/simulation/avEngine.ts';
+import { GeoPulseStore } from './src/server/store.ts';
 import { AV_SCENARIOS, getAvScenarioById } from './src/simulation/avScenarios.ts';
 import {
   MODEL_METADATA,
@@ -29,7 +30,8 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
-  const engine = new GeoPulseAvEngine();
+  const store = new GeoPulseStore();
+  const engine = new GeoPulseAvEngine(store);
 
   app.get('/api/v1/health', (_req, res) => {
     res.json({
@@ -37,8 +39,66 @@ async function startServer() {
       authoritative: true,
       mode: 'autonomous-vehicle-routing',
       activeRunId: engine.getActiveRunId(),
+      persistence: store.getStats(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/v1/network', (_req, res) => {
+    res.json(engine.getNetworkGraph());
+  });
+
+  app.get('/api/v1/fleet', (_req, res) => {
+    res.json({
+      activeRunId: engine.getActiveRunId(),
+      vehicles: engine.listFleet(),
+    });
+  });
+
+  app.get('/api/v1/comparisons', (_req, res) => {
+    res.json({
+      comparisons: store.listComparisons(20),
+    });
+  });
+
+  app.post('/api/v1/telemetry/edge-updates', (req, res) => {
+    try {
+      const updates = Array.isArray(req.body?.updates)
+        ? req.body.updates
+        : req.body?.roadId
+        ? [req.body]
+        : [];
+      if (updates.length === 0) {
+        res.status(400).json({ error: 'Provide updates[] or a single { roadId, ... } object' });
+        return;
+      }
+      const runId = req.body?.runId ? String(req.body.runId) : undefined;
+      const source = req.body?.source ? String(req.body.source) : 'edge-webhook';
+      const result = engine.ingestEdgeTelemetry(runId, updates, source);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Edge telemetry ingestion failed' });
+    }
+  });
+
+  app.post('/api/v1/telemetry/vehicle-gps', (req, res) => {
+    try {
+      if (typeof req.body?.lat !== 'number' || typeof req.body?.lng !== 'number') {
+        res.status(400).json({ error: 'lat and lng numbers are required' });
+        return;
+      }
+      const snap = engine.ingestVehicleGps({
+        runId: req.body?.runId ? String(req.body.runId) : undefined,
+        callsign: req.body?.callsign ? String(req.body.callsign) : undefined,
+        lat: req.body.lat,
+        lng: req.body.lng,
+        headingDeg: typeof req.body?.headingDeg === 'number' ? req.body.headingDeg : undefined,
+        speedKmh: typeof req.body?.speedKmh === 'number' ? req.body.speedKmh : undefined,
+      });
+      res.json(snap);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Vehicle GPS ingestion failed' });
+    }
   });
 
   app.get('/api/v1/model', (_req, res) => {
@@ -51,7 +111,7 @@ async function startServer() {
 
   app.post('/api/v1/model/predict', (req, res) => {
     try {
-      const snap = engine.getSnapshot();
+      const snap = engine.getSnapshot(undefined, true);
       const roadId = String(req.body?.roadId ?? '');
       const road = snap?.roads.find((r) => r.id === roadId) ?? snap?.roads[0];
       if (!road || !snap) {
@@ -104,7 +164,7 @@ async function startServer() {
 
   app.post('/api/v1/model/verify-fifo', (req, res) => {
     try {
-      const snap = engine.getSnapshot();
+      const snap = engine.getSnapshot(undefined, true);
       const roadId = String(req.body?.roadId ?? '');
       const road = snap?.roads.find((r) => r.id === roadId) ?? snap?.roads[0];
       if (!road) {
@@ -138,6 +198,7 @@ async function startServer() {
       const sc = getAvScenarioById(scenarioId);
       const config: AvRunConfig = {
         scenarioId: sc.id,
+        vehicleCallsign: req.body?.vehicleCallsign ? String(req.body.vehicleCallsign) : undefined,
         customOriginJunctionId: req.body?.customOriginJunctionId
           ? String(req.body.customOriginJunctionId)
           : undefined,
@@ -175,6 +236,15 @@ async function startServer() {
       return;
     }
     res.json(snap);
+  });
+
+  app.delete('/api/v1/runs/:runId', (req, res) => {
+    const deleted = engine.deleteRun(req.params.runId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Run not found' });
+      return;
+    }
+    res.json({ deleted: true, activeRunId: engine.getActiveRunId() });
   });
 
   app.post('/api/v1/runs/:runId/step', (req, res) => {

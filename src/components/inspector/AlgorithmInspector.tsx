@@ -65,6 +65,7 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
 }) => {
   const {
     scenarios,
+    modelMeta,
     snapshot,
     events,
     createRun,
@@ -126,10 +127,12 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
     onSetPickMode('none');
     if (scenarioId === 'custom_route') {
       setShowCustomPicker(true);
+      const fallbackOrig = customOriginId || snapshot.originJunctionId || snapshot.junctions[0]?.id;
+      const fallbackDest = customDestId || snapshot.destinationJunctionId || snapshot.junctions[snapshot.junctions.length - 1]?.id;
       void createRun({
         scenarioId: 'custom_route',
-        customOriginJunctionId: customOriginId || 'J_VAISHALI',
-        customDestinationJunctionId: customDestId || 'J_BADI_CHP',
+        customOriginJunctionId: fallbackOrig,
+        customDestinationJunctionId: fallbackDest,
       });
     } else {
       void createRun({ scenarioId });
@@ -341,9 +344,9 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                     color: 'var(--gp-text-primary)',
                   }}
                 >
-                  <option value="winter">Winter (1.00×)</option>
-                  <option value="summer">Summer (1.06×)</option>
-                  <option value="monsoon">Monsoon (1.26×)</option>
+                  <option value="winter">Winter ({(modelMeta?.seasonMultipliers?.winter ?? 1.0).toFixed(2)}×)</option>
+                  <option value="summer">Summer ({(modelMeta?.seasonMultipliers?.summer ?? 1.07).toFixed(2)}×)</option>
+                  <option value="monsoon">Monsoon ({(modelMeta?.seasonMultipliers?.monsoon ?? 1.25).toFixed(2)}×)</option>
                 </select>
               </div>
               <div>

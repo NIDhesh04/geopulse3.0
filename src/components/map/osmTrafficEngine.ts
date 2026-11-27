@@ -151,19 +151,23 @@ export function extractVisibleOsmRoads(
     return [];
   }
 
-  // Track closed authoritative road midpoints to simulate realistic spillover traffic on nearby minor streets
-  const closedHotspots: [number, number][] = authoritativeRoads
-    .filter((r) => r.closed && r.coordinates.length >= 2)
-    .map((r) => r.coordinates[Math.floor(r.coordinates.length / 2)]);
-
-  // Jaipur's densest core hubs (Pink City, MI Road, Tonk Rd, Sodala)
-  const coreHubs: [number, number][] = [
-    [75.818, 26.921], // Pink City / Badi Chaupar / MI Road
-    [75.809, 26.915], // Panch Batti / C-Scheme
-    [75.814, 26.901], // SMS / Narayan Singh / Rambagh
-    [75.775, 26.906], // Sodala / Ajmer Rd
-    [75.802, 26.868], // Gopalpura / Tonk Rd
-  ];
+  // Build spatial congestion field directly from backend-authoritative Jaipur roads (IDW interpolation)
+  // instead of hardcoded city hub coordinates.
+  const roadSamples: Array<{ lng: number; lat: number; congestion: number; closed: boolean }> = [];
+  for (const r of authoritativeRoads) {
+    if (r.coordinates.length < 2) continue;
+    const midPt = r.coordinates[Math.floor(r.coordinates.length / 2)];
+    roadSamples.push({
+      lng: midPt[0],
+      lat: midPt[1],
+      congestion: r.closed ? 0.95 : r.congestionRatio,
+      closed: r.closed,
+    });
+  }
+  const avgNetworkCongestion =
+    roadSamples.length > 0
+      ? roadSamples.reduce((s, x) => s + x.congestion, 0) / roadSamples.length
+      : 0.3;
 
   const seen = new Set<string>();
   const majorBucket: OsmStreetSegment[] = [];
@@ -195,23 +199,26 @@ export function extractVisibleOsmRoads(
     const tier = classifyTier(osmClass);
     const h = fastHash(`${dedupeKey}_${idxSuffix}`);
 
-    // Compute realistic spatial congestion based on Jaipur core hubs + road class + closed-road spillover
-    let coreInfluence = 0;
-    for (const [hx, hy] of coreHubs) {
-      const d = Math.hypot((mid[0] - hx) * 18, (mid[1] - hy) * 20);
-      coreInfluence = Math.max(coreInfluence, Math.max(0, 1 - d * 0.95));
-    }
-
+    // Interpolate street congestion directly from nearest backend-authoritative roads (IDW) + closure spillover
+    let weightedSum = 0;
+    let weightTotal = 0;
     let closureSpillover = 0;
-    for (const [cx, cy] of closedHotspots) {
-      const d = Math.hypot((mid[0] - cx) * 111000, (mid[1] - cy) * 111000);
-      if (d < 650) {
-        closureSpillover = Math.max(closureSpillover, (1 - d / 650) * 0.35);
+    for (let i = 0; i < roadSamples.length; i++) {
+      const rs = roadSamples[i];
+      const distM = Math.hypot((mid[0] - rs.lng) * 98000, (mid[1] - rs.lat) * 111000);
+      if (distM < 1800) {
+        const w = 1 / Math.max(80, distM);
+        weightedSum += rs.congestion * w;
+        weightTotal += w;
+        if (rs.closed && distM < 650) {
+          closureSpillover = Math.max(closureSpillover, (1 - distM / 650) * 0.35);
+        }
       }
     }
 
-    const tierBase = tier === 'major' ? 0.34 : tier === 'tertiary' ? 0.28 : 0.16;
-    const rawCong = (tierBase + coreInfluence * 0.34 + (h - 0.35) * 0.38 + closureSpillover) * demandMultiplier;
+    const interpolatedCong = weightTotal > 0 ? weightedSum / weightTotal : avgNetworkCongestion;
+    const tierScale = tier === 'major' ? 1.05 : tier === 'tertiary' ? 0.92 : 0.72;
+    const rawCong = (interpolatedCong * tierScale + closureSpillover) * demandMultiplier;
     const baseCongestion = +Math.min(0.94, Math.max(0.08, rawCong)).toFixed(2);
 
     const lengthMeters = Math.round(totalLenDeg * 105000);

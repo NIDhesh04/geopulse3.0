@@ -45,10 +45,10 @@ export const SimulatorPage: React.FC = () => {
   const [dissectionOpen, setDissectionOpen] = useState(false);
   const [dissectionStep, setDissectionStep] = useState<number | undefined>(undefined);
 
-  // Custom Source (S) & Target (T) Picker State
+  // Custom Source (S) & Target (T) Picker State (hydrated dynamically from active run)
   const [pickMode, setPickMode] = useState<'none' | 'origin' | 'destination'>('none');
-  const [customOriginId, setCustomOriginId] = useState<string>('J_VAISHALI');
-  const [customDestId, setCustomDestId] = useState<string>('J_BADI_CHP');
+  const [customOriginId, setCustomOriginId] = useState<string>('');
+  const [customDestId, setCustomDestId] = useState<string>('');
 
   useEffect(() => {
     if (snapshot) {

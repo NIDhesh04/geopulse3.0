@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { buildJaipurCityNetwork } from '../../src/simulation/jaipurCity.ts';
+import { buildJaipurOsmNetwork, getOsmRoadZone } from '../../src/simulation/jaipurOsmNetwork.ts';
 import type { DayType, RoadClass, Season, TurnManeuver, WeatherCondition } from '../../src/types/domain.ts';
 
 /* ==========================================================================
@@ -157,7 +157,33 @@ function main() {
   const t0 = Date.now();
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
-  const { junctions, roads } = buildJaipurCityNetwork(1.0);
+  const { junctions: allJunctions, roads: allRoads } = buildJaipurOsmNetwork(1.0);
+  // Stratified sample of 600 real OSM Jaipur roads across ALL 4 road classes (including minor/local streets!)
+  // so 600 roads x 36 days x 24 hours = 518,400 rows — rich city-wide street coverage in ~2 seconds.
+  const byClass: Record<RoadClass, typeof allRoads> = {
+    highway: [],
+    arterial: [],
+    heritage: [],
+    local: [],
+  };
+  for (const r of allRoads) byClass[r.roadClass].push(r);
+  const sampleEvenly = <T,>(arr: T[], cap: number): T[] => {
+    if (arr.length <= cap) return arr;
+    const stride = arr.length / cap;
+    const out: T[] = [];
+    for (let i = 0; i < cap; i++) out.push(arr[Math.floor(i * stride)]);
+    return out;
+  };
+  const roads = [
+    ...sampleEvenly(byClass.highway, 80),
+    ...sampleEvenly(byClass.arterial, 180),
+    ...sampleEvenly(byClass.heritage, 80),
+    ...sampleEvenly(byClass.local, 260), // 43% real minor/neighborhood streets!
+  ];
+  // All 54 landmark junctions + 66 sampled local street intersections = 120 junctions
+  const landmarkJunctions = allJunctions.filter((j) => j.id.startsWith('J_'));
+  const localJunctions = sampleEvenly(allJunctions.filter((j) => !j.id.startsWith('J_')), 66);
+  const junctions = [...landmarkJunctions, ...localJunctions];
   const rng = createRng(20261127);
   const calendar = buildCalendar();
 
@@ -172,8 +198,17 @@ function main() {
         hubBoost = Math.max(hubBoost, hub.weight * (1 - dist / 3.5));
       }
     }
-    const localJitter = (deterministicHash(r.id) - 0.5) * 0.14; // -7% .. +7%
-    segmentBias.set(r.id, 1.0 + hubBoost + localJitter);
+    const zone = getOsmRoadZone(r.id) ?? 'Jaipur';
+    const zoneBonus =
+      zone === 'Pink City'
+        ? 0.08
+        : zone === 'MI Road' || zone === 'C-Scheme'
+        ? 0.06
+        : zone === 'Tonk Road' || zone === 'Central Hub'
+        ? 0.04
+        : 0;
+    const localJitter = (deterministicHash(r.id) - 0.5) * 0.12; // -6% .. +6%
+    segmentBias.set(r.id, 1.0 + hubBoost + zoneBonus + localJitter);
   }
 
   // 1. Generate Hourly Road Traffic Dataset

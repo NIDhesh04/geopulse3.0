@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { simulationClient } from '../services/simulationClient';
+import { simulationClient, type ModelMetadataResponse } from '../services/simulationClient';
 import type {
   AvRunConfig,
   AvRunSnapshot,
@@ -20,8 +20,10 @@ interface AppContextValue {
   cycleTheme: () => void;
 
   scenarios: AvScenarioDefinition[];
+  modelMeta: ModelMetadataResponse | null;
   snapshot: AvRunSnapshot | null;
   runs: RunListItem[];
+  selectRun: (runId: string) => Promise<void>;
   events: AvSimEvent[];
   history: AvRunSnapshot[];
   connectionHealth: ConnectionHealth;
@@ -62,6 +64,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [theme, setThemeState] = useState<ThemeMode>('dark');
 
   const [scenarios, setScenarios] = useState<AvScenarioDefinition[]>([]);
+  const [modelMeta, setModelMeta] = useState<ModelMetadataResponse | null>(null);
   const [snapshot, setSnapshot] = useState<AvRunSnapshot | null>(null);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [events, setEvents] = useState<AvSimEvent[]>([]);
@@ -140,12 +143,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let mounted = true;
     (async () => {
       try {
-        const [scenarioList, list] = await Promise.all([
+        const [scenarioList, meta, list] = await Promise.all([
           simulationClient.listScenarios(),
+          simulationClient.getModelMetadata(),
           simulationClient.listRuns(),
         ]);
         if (!mounted) return;
         setScenarios(scenarioList);
+        setModelMeta(meta);
         setRuns(list.runs);
         if (list.activeRunId) {
           await hydrateRun(list.activeRunId);
@@ -332,8 +337,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTheme,
         cycleTheme,
         scenarios,
+        modelMeta,
         snapshot,
         runs,
+        selectRun: hydrateRun,
         events,
         history,
         connectionHealth,

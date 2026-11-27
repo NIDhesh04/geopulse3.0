@@ -1,25 +1,25 @@
 {
-  "generatedAt": "2026-11-26T23:40:48.779Z",
+  "generatedAt": "2026-11-27T00:06:45.941Z",
   "city": "Jaipur",
-  "junctionCount": 68,
-  "directedRoadCount": 264,
+  "junctionCount": 120,
+  "directedRoadCount": 600,
   "calendarDays": 36,
   "trainDays": 24,
   "valDays": 12,
   "trafficDataset": {
     "path": "data/jaipur_synthetic_traffic.csv",
-    "totalRows": 228096,
-    "observedRows": 221803,
-    "trainObserved": 147809,
-    "valObserved": 73994,
-    "closureRows": 555,
-    "missingRows": 5738
+    "totalRows": 518400,
+    "observedRows": 504127,
+    "trainObserved": 336071,
+    "valObserved": 168056,
+    "closureRows": 1278,
+    "missingRows": 12995
   },
   "junctionWaitDataset": {
     "path": "data/jaipur_synthetic_junction_waits.csv",
-    "totalRows": 58752,
-    "trainRows": 39168,
-    "valRows": 19584
+    "totalRows": 103680,
+    "trainRows": 69120,
+    "valRows": 34560
   },
-  "elapsedMs": 700
+  "elapsedMs": 1648
 }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -36,6 +36,54 @@ export const CockpitPage: React.FC = () => {
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [recenterTrigger, setRecenterTrigger] = useState(0);
+  const lastSpokenCueRef = useRef<string>('');
+
+  // Speak live navigation maneuvers, backtracking alerts, and status changes via Web Speech API
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!voiceEnabled) {
+      window.speechSynthesis.cancel();
+      return;
+    }
+    if (!snapshot) return;
+
+    const veh = snapshot.vehicle;
+    const dec = snapshot.latestDecision;
+    let cue = '';
+    if (snapshot.status === 'COMPLETED') {
+      cue = `Arrived at ${snapshot.destinationLabel}.`;
+    } else if (snapshot.status === 'STOPPED_BLOCKED') {
+      cue = `Vehicle halted. No legal route available ahead.`;
+    } else if (dec?.backtrackCheck?.decision === 'RETURN_TO_PREVIOUS') {
+      cue = `Backtracking initiated. Returning to ${dec.backtrackCheck.previousJunctionName} to bypass congestion.`;
+    } else if (veh.nextManeuver?.streetName) {
+      const action =
+        veh.nextManeuver.type === 'LEFT'
+          ? 'Turn left onto'
+          : veh.nextManeuver.type === 'RIGHT'
+          ? 'Turn right onto'
+          : veh.nextManeuver.type === 'U_TURN'
+          ? 'Make a legal U-turn onto'
+          : 'Continue straight on';
+      cue = `In ${veh.nextManeuver.distanceMeters} meters, ${action} ${veh.nextManeuver.streetName}.`;
+    }
+
+    if (cue && cue !== lastSpokenCueRef.current) {
+      lastSpokenCueRef.current = cue;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(cue);
+      utter.rate = 1.05;
+      utter.lang = 'en-IN';
+      window.speechSynthesis.speak(utter);
+    }
+  }, [
+    voiceEnabled,
+    snapshot?.status,
+    snapshot?.latestDecision?.stepNumber,
+    snapshot?.vehicle.nextManeuver.type,
+    snapshot?.vehicle.nextManeuver.streetName,
+    snapshot?.destinationLabel,
+  ]);
 
   const routeSteps = useMemo(() => {
     if (!snapshot?.latestDecision) return [];
