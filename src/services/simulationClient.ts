@@ -128,6 +128,31 @@ export const simulationClient = {
     });
   },
 
+  async getTomTomStatus(): Promise<{
+    configured: boolean;
+    cacheTtlSec: number;
+    maxRoadsPerSync: number;
+    cachedSegments: number;
+    totalApiCalls: number;
+    lastSyncAt: string | null;
+    lastError: string | null;
+  }> {
+    return fetchJson('/api/v1/telemetry/tomtom/status');
+  },
+
+  async syncTomTomLive(runId?: string): Promise<{
+    applied: number;
+    fromApi: number;
+    fromCache: number;
+    errors: number;
+    snapshot: AvRunSnapshot;
+  }> {
+    return fetchJson('/api/v1/telemetry/tomtom/sync', {
+      method: 'POST',
+      body: JSON.stringify({ runId }),
+    });
+  },
+
   async createRun(config: Partial<AvRunConfig>): Promise<AvRunSnapshot> {
     return fetchJson('/api/v1/runs', {
       method: 'POST',

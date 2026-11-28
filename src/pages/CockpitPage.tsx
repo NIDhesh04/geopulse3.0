@@ -25,6 +25,7 @@ export const CockpitPage: React.FC = () => {
     theme,
     navigate,
     isPlaying,
+    playSpeed,
     togglePlay,
     stepToNextJunction,
     resetScenario,
@@ -36,64 +37,123 @@ export const CockpitPage: React.FC = () => {
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [recenterTrigger, setRecenterTrigger] = useState(0);
-  const lastSpokenCueRef = useRef<string>('');
 
-  // Speak live navigation maneuvers, backtracking alerts, and status changes via Web Speech API
-  useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (!voiceEnabled) {
-      window.speechSynthesis.cancel();
-      return;
-    }
-    if (!snapshot) return;
-
-    const veh = snapshot.vehicle;
-    const dec = snapshot.latestDecision;
-    let cue = '';
-    if (snapshot.status === 'COMPLETED') {
-      cue = `Arrived at ${snapshot.destinationLabel}.`;
-    } else if (snapshot.status === 'STOPPED_BLOCKED') {
-      cue = `Vehicle halted. No legal route available ahead.`;
-    } else if (dec?.backtrackCheck?.decision === 'RETURN_TO_PREVIOUS') {
-      cue = `Backtracking initiated. Returning to ${dec.backtrackCheck.previousJunctionName} to bypass congestion.`;
-    } else if (veh.nextManeuver?.streetName) {
-      const action =
-        veh.nextManeuver.type === 'LEFT'
-          ? 'Turn left onto'
-          : veh.nextManeuver.type === 'RIGHT'
-          ? 'Turn right onto'
-          : veh.nextManeuver.type === 'U_TURN'
-          ? 'Make a legal U-turn onto'
-          : 'Continue straight on';
-      cue = `In ${veh.nextManeuver.distanceMeters} meters, ${action} ${veh.nextManeuver.streetName}.`;
-    }
-
-    if (cue && cue !== lastSpokenCueRef.current) {
-      lastSpokenCueRef.current = cue;
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(cue);
-      utter.rate = 1.05;
-      utter.lang = 'en-IN';
-      window.speechSynthesis.speak(utter);
-    }
-  }, [
-    voiceEnabled,
-    snapshot?.status,
-    snapshot?.latestDecision?.stepNumber,
-    snapshot?.vehicle.nextManeuver.type,
-    snapshot?.vehicle.nextManeuver.streetName,
-    snapshot?.destinationLabel,
-  ]);
+  const lastSpokenKeyRef = useRef<string>('');
+  const lastSpokenAtRef = useRef<number>(0);
 
   const routeSteps = useMemo(() => {
     if (!snapshot?.latestDecision) return [];
     return snapshot.latestDecision.dijkstraSteps.filter((st) => st.onWinningPath);
   }, [snapshot?.latestDecision]);
 
+  // Smart Web Speech API guidance:
+  // 1. Priority-based (urgent events interrupt; normal turns never cut off active speech + 4.5s cooldown)
+  // 2. Suppresses routine "continue straight" spam on dense OSM blocks
+  // 3. Lookahead aggregation: announces the next REAL turn (LEFT/RIGHT/U_TURN) with summed distance
+  // 4. Short phrasing + events-only mode at 4x playback speed
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!voiceEnabled) {
+      window.speechSynthesis.cancel();
+      lastSpokenKeyRef.current = '';
+      return;
+    }
+    if (!snapshot) return;
+
+    const dec = snapshot.latestDecision;
+    let cue = '';
+    let cueKey = '';
+    let isUrgent = false;
+
+    // 1. High-priority status & algorithm events (allowed to interrupt)
+    if (snapshot.status === 'COMPLETED') {
+      cue = `Arrived at ${snapshot.destinationLabel}.`;
+      cueKey = `COMPLETED|${snapshot.runId}`;
+      isUrgent = true;
+    } else if (snapshot.status === 'STOPPED_BLOCKED') {
+      cue = 'Vehicle halted. No legal route ahead.';
+      cueKey = `BLOCKED|${snapshot.runId}|${dec?.stepNumber ?? 0}`;
+      isUrgent = true;
+    } else if (dec?.backtrackCheck?.decision === 'RETURN_TO_PREVIOUS') {
+      cue = `Backtracking to ${dec.backtrackCheck.previousJunctionName} to bypass congestion.`;
+      cueKey = `BACKTRACK|${dec.stepNumber}`;
+      isUrgent = true;
+    } else if (
+      dec &&
+      (dec.decisionTag === 'SWITCH_BRANCH' ||
+        dec.decisionTag === 'PREDICTIVE_REROUTE' ||
+        dec.decisionTag === 'REROUTE') &&
+      dec.selectedRoadName
+    ) {
+      cue = `Rerouting via ${dec.selectedRoadName}.`;
+      cueKey = `REROUTE|${dec.stepNumber}|${dec.selectedRoadId}`;
+      isUrgent = true;
+    } else if (playSpeed < 4 && routeSteps.length > 0) {
+      // 2. Normal-priority lookahead: find the NEXT actual turn (skip routine STRAIGHT segments)
+      const roadLenMap = new Map(snapshot.roads.map((r) => [r.id, r.lengthMeters]));
+      let distAhead = 0;
+      let nextTurnStep: (typeof routeSteps)[number] | null = null;
+
+      for (const st of routeSteps) {
+        if (st.maneuver === 'LEFT' || st.maneuver === 'RIGHT' || st.maneuver === 'U_TURN') {
+          nextTurnStep = st;
+          break;
+        }
+        distAhead += roadLenMap.get(st.chosenEdgeId) ?? 0;
+      }
+
+      if (nextTurnStep) {
+        const roundedDist = Math.round(distAhead / 10) * 10;
+        const turnVerb =
+          nextTurnStep.maneuver === 'LEFT'
+            ? 'Turn left'
+            : nextTurnStep.maneuver === 'RIGHT'
+            ? 'Turn right'
+            : 'Make a U-turn';
+        const roadName = nextTurnStep.chosenRoadName;
+        cue =
+          roundedDist < 60
+            ? `${turnVerb} onto ${roadName}.`
+            : `In ${roundedDist} meters, ${turnVerb.toLowerCase()} onto ${roadName}.`;
+        cueKey = `TURN|${nextTurnStep.chosenEdgeId}|${nextTurnStep.maneuver}`;
+      }
+    }
+
+    if (!cue || cueKey === lastSpokenKeyRef.current) return;
+
+    const now = Date.now();
+    const synth = window.speechSynthesis;
+
+    // Never cut off ongoing speech for normal turns; enforce 4.5s cooldown
+    if (!isUrgent) {
+      if (synth.speaking || now - lastSpokenAtRef.current < 4500) {
+        return;
+      }
+    } else {
+      synth.cancel();
+    }
+
+    lastSpokenKeyRef.current = cueKey;
+    lastSpokenAtRef.current = now;
+    const utter = new SpeechSynthesisUtterance(cue);
+    utter.rate = 1.08;
+    utter.lang = 'en-IN';
+    synth.speak(utter);
+  }, [
+    voiceEnabled,
+    playSpeed,
+    snapshot?.runId,
+    snapshot?.status,
+    snapshot?.destinationLabel,
+    snapshot?.latestDecision?.stepNumber,
+    snapshot?.latestDecision?.decisionTag,
+    routeSteps,
+  ]);
+
   if (!snapshot) {
     return (
       <div
-        className="h-screen flex items-center justify-center"
+        className="h-[100dvh] flex items-center justify-center"
         style={{ backgroundColor: 'var(--gp-bg-canvas)', color: 'var(--gp-text-secondary)' }}
       >
         Loading 3D Autonomous Vehicle Cockpit…
@@ -105,7 +165,7 @@ export const CockpitPage: React.FC = () => {
   const bt = dec?.backtrackCheck ?? null;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden" style={{ backgroundColor: 'var(--gp-bg-canvas)' }}>
+    <div className="relative h-[100dvh] w-screen overflow-hidden" style={{ backgroundColor: 'var(--gp-bg-canvas)' }}>
       {/* Full-Bleed 3D Heading-Up Navigation Map */}
       <GeoPulseMap
         snapshot={snapshot}
@@ -120,12 +180,12 @@ export const CockpitPage: React.FC = () => {
       />
 
       {/* Top Navigation HUD + Compact Back Button */}
-      <div className="pointer-events-none absolute top-4 left-4 right-4 z-20 flex flex-col items-center gap-2.5">
+      <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 sm:top-4 sm:left-4 sm:right-4 z-20 flex flex-col items-center gap-1.5 sm:gap-2.5">
         <div className="w-full max-w-2xl flex items-center justify-between gap-2 pointer-events-auto">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
+            className="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg cursor-pointer shrink-0"
             style={{
               backgroundColor: 'rgba(9, 13, 20, 0.88)',
               border: '1px solid rgba(148, 163, 184, 0.25)',
@@ -134,11 +194,11 @@ export const CockpitPage: React.FC = () => {
             }}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Inspector View</span>
+            <span>Inspector</span>
           </button>
 
           <div
-            className="px-3 py-1.5 rounded-lg text-xs font-medium gp-tabular shadow-lg"
+            className="px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium gp-tabular shadow-lg truncate min-w-0"
             style={{
               backgroundColor: 'rgba(9, 13, 20, 0.88)',
               border: '1px solid rgba(148, 163, 184, 0.25)',
@@ -159,7 +219,7 @@ export const CockpitPage: React.FC = () => {
         {/* Compact Algorithm Decision Callout when Backtracking or Replanning */}
         {!hudMinimal && dec && (
           <div
-            className="pointer-events-auto w-full max-w-2xl px-4 py-2 rounded-xl shadow-lg text-xs flex items-center justify-between gap-3"
+            className="pointer-events-auto w-full max-w-2xl px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl shadow-lg text-[11px] sm:text-xs flex items-center justify-between gap-2 sm:gap-3"
             style={{
               backgroundColor:
                 bt?.decision === 'RETURN_TO_PREVIOUS'
@@ -179,16 +239,16 @@ export const CockpitPage: React.FC = () => {
               )}
               <p className="truncate">{dec.summaryOneLine}</p>
             </div>
-            <span className="text-[11px] gp-tabular whitespace-nowrap shrink-0 text-sky-300">
+            <span className="text-[10px] sm:text-[11px] gp-tabular whitespace-nowrap shrink-0 text-sky-300">
               {dec.twoHopWindow.liveFreshCount} live · {dec.mlSegmentCountOnRoute} ML
             </span>
           </div>
         )}
       </div>
 
-      {/* Right-Edge Cockpit Action Rail */}
+      {/* Right-Edge Cockpit Action Rail (Desktop / Tablet) */}
       {!hudMinimal && (
-        <div className="absolute right-4 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+        <div className="hidden sm:flex absolute right-4 top-1/2 -translate-y-1/2 z-20 flex-col gap-2">
           <button
             type="button"
             onClick={togglePlay}
@@ -301,8 +361,110 @@ export const CockpitPage: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Collapsible Route Steps & Live/ML Cost Drawer */}
-      <div className="pointer-events-none absolute bottom-4 left-4 right-4 z-20 flex justify-center">
+      {/* Bottom Mobile Action Bar + Collapsible Route Steps & Live/ML Cost Drawer */}
+      <div className="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 sm:bottom-4 sm:left-4 sm:right-4 z-20 flex flex-col items-center gap-2">
+        {/* Compact Horizontal Action Bar for Mobile (< sm) */}
+        {!hudMinimal && (
+          <div
+            className="sm:hidden pointer-events-auto w-full max-w-2xl px-2 py-1.5 rounded-xl shadow-xl flex items-center justify-between gap-1"
+            style={{
+              backgroundColor: 'rgba(9, 13, 20, 0.9)',
+              border: '1px solid rgba(148, 163, 184, 0.24)',
+              backdropFilter: 'blur(10px)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={togglePlay}
+              disabled={snapshot.status === 'COMPLETED' || snapshot.status === 'STOPPED_BLOCKED'}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
+              style={{
+                backgroundColor: isPlaying ? '#0284c7' : 'rgba(255, 255, 255, 0.06)',
+                color: '#ffffff',
+              }}
+              aria-label={isPlaying ? 'Pause simulation' : 'Play simulation'}
+            >
+              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void stepToNextJunction()}
+              disabled={snapshot.status === 'COMPLETED' || snapshot.status === 'STOPPED_BLOCKED'}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
+              style={{
+                backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                color: '#38bdf8',
+              }}
+              aria-label="Step to next junction"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOverviewMode(false);
+                setRecenterTrigger((c) => c + 1);
+              }}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{ backgroundColor: 'rgba(255, 255, 255, 0.06)', color: '#f8fafc' }}
+              aria-label="Recenter on AV"
+            >
+              <Crosshair className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHeadingUp((v) => !v)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{
+                backgroundColor: headingUp ? '#0284c7' : 'rgba(255, 255, 255, 0.06)',
+                color: '#ffffff',
+              }}
+              aria-label="Toggle heading up"
+            >
+              <Compass className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOverviewMode((v) => !v)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{
+                backgroundColor: overviewMode ? '#0284c7' : 'rgba(255, 255, 255, 0.06)',
+                color: '#ffffff',
+              }}
+              aria-label="Toggle route overview"
+            >
+              <MapIcon className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceEnabled((v) => !v)}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                color: voiceEnabled ? '#34d399' : '#94a3b8',
+              }}
+              aria-label="Toggle audio cues"
+            >
+              {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void resetScenario()}
+              className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{ backgroundColor: 'rgba(255, 255, 255, 0.06)', color: '#f8fafc' }}
+              aria-label="Reset scenario"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <div
           className="pointer-events-auto w-full max-w-2xl rounded-xl overflow-hidden shadow-2xl"
           style={{
@@ -315,20 +477,20 @@ export const CockpitPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setDrawerOpen((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between gap-4 cursor-pointer"
+            className="w-full px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4 cursor-pointer"
           >
-            <div className="flex items-center gap-4 gp-tabular text-left">
-              <div>
-                <p className="text-[11px] text-slate-400">Target T</p>
-                <p className="text-sm font-semibold">{snapshot.destinationLabel}</p>
+            <div className="flex items-center gap-3 sm:gap-4 gp-tabular text-left min-w-0 flex-1">
+              <div className="min-w-0">
+                <p className="text-[10px] sm:text-[11px] text-slate-400">Target T</p>
+                <p className="text-xs sm:text-sm font-semibold truncate">{snapshot.destinationLabel}</p>
               </div>
-              <div className="border-l border-slate-700 pl-4">
-                <p className="text-[11px] text-slate-400">Elapsed / Remaining</p>
-                <p className="text-sm font-bold text-emerald-400">
-                  {snapshot.summary.actualElapsedSec}s · {snapshot.vehicle.etaSec}s ETA
+              <div className="border-l border-slate-700 pl-3 sm:pl-4 shrink-0">
+                <p className="text-[10px] sm:text-[11px] text-slate-400">Elapsed / ETA</p>
+                <p className="text-xs sm:text-sm font-bold text-emerald-400 whitespace-nowrap">
+                  {snapshot.summary.actualElapsedSec}s · {snapshot.vehicle.etaSec}s
                 </p>
               </div>
-              <div className="hidden sm:block border-l border-slate-700 pl-4">
+              <div className="hidden sm:block border-l border-slate-700 pl-4 shrink-0">
                 <p className="text-[11px] text-slate-400">Replans / Reversals</p>
                 <p className="text-sm font-semibold">
                   {snapshot.summary.replanCount} · {snapshot.summary.reversalCount}
@@ -336,8 +498,9 @@ export const CockpitPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="inline-flex items-center gap-1 text-xs text-slate-300 shrink-0">
-              <span>{drawerOpen ? 'Hide Hops' : `Upcoming Hops (${routeSteps.length})`}</span>
+            <div className="inline-flex items-center gap-1 text-[11px] sm:text-xs text-slate-300 shrink-0">
+              <span className="hidden sm:inline">{drawerOpen ? 'Hide Hops' : `Upcoming Hops (${routeSteps.length})`}</span>
+              <span className="sm:hidden">{drawerOpen ? 'Hide' : `Hops (${routeSteps.length})`}</span>
               {drawerOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
             </div>
           </button>

@@ -48,6 +48,7 @@ interface AppContextValue {
   applyFaultPreset: (
     preset: 'SPIKE_AHEAD' | 'BRIEF_RED_LIGHT' | 'STALE_HOP1' | 'BLOCK_ONWARD' | 'CLEAR_ALL'
   ) => Promise<void>;
+  syncTomTomLive: () => Promise<{ applied: number; fromApi: number; fromCache: number }>;
   runComparison: (scenarioId: AvScenarioId, overrides?: Partial<AvRunConfig>) => Promise<ComparisonResult>;
 }
 
@@ -321,6 +322,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [refreshEventsForRun]
   );
 
+  const syncTomTomLive = useCallback(async () => {
+    const runId = activeRunIdRef.current ?? undefined;
+    const res = await simulationClient.syncTomTomLive(runId);
+    setSnapshot(res.snapshot);
+    if (runId) await refreshEventsForRun(runId);
+    return { applied: res.applied, fromApi: res.fromApi, fromCache: res.fromCache };
+  }, [refreshEventsForRun]);
+
   const runComparison = useCallback(
     async (scenarioId: AvScenarioId, overrides?: Partial<AvRunConfig>) => {
       return simulationClient.runComparison(scenarioId, overrides);
@@ -361,6 +370,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeRoad,
         restoreRoad,
         applyFaultPreset,
+        syncTomTomLive,
         runComparison,
       }}
     >

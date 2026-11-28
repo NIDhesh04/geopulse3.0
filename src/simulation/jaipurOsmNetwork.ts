@@ -305,9 +305,16 @@ export function projectCorridorSnapshot(full: AvRunSnapshot): AvRunSnapshot {
     }
   }
 
+  // Strip redundant edgeEvaluations from past decisionHistory items (latestDecision retains full edgeEvaluations)
+  const slimDecisionHistory = (full.decisionHistory ?? []).slice(-40).map((tr) => ({
+    ...tr,
+    edgeEvaluations: [],
+  }));
+
   return {
     ...full,
     junctions: projectedJunctions,
     roads: projectedRoads,
+    decisionHistory: slimDecisionHistory,
   };
 }

@@ -75,12 +75,15 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
     closeRoad,
     restoreRoad,
     applyFaultPreset,
+    syncTomTomLive,
   } = useApp();
 
   const [tab, setTab] = useState<InspectorTab>('pipeline');
   const [edgeFilter, setEdgeFilter] = useState<EdgeFilter>('route');
   const [showEnvControls, setShowEnvControls] = useState(false);
   const [showCustomPicker, setShowCustomPicker] = useState(false);
+  const [tomtomSyncing, setTomtomSyncing] = useState(false);
+  const [tomtomMsg, setTomtomMsg] = useState<string | null>(null);
 
   const currentScenario = useMemo(
     () => scenarios.find((s) => s.id === snapshot?.config.scenarioId) ?? scenarios[0],
@@ -219,13 +222,13 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-1.5">
-              <div className="flex items-center gap-1.5">
+            <div className="grid grid-cols-1 gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <select
                   aria-label="Select Source Node S"
                   value={customOriginId}
                   onChange={(e) => onCustomOriginChange(e.target.value)}
-                  className="flex-1 px-2 py-1.5 rounded text-xs"
+                  className="flex-1 min-w-0 w-full truncate px-2 py-1.5 rounded text-xs"
                   style={{
                     backgroundColor: 'var(--gp-bg-surface)',
                     border: '1px solid var(--gp-border-default)',
@@ -241,7 +244,7 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() => onSetPickMode(pickMode === 'origin' ? 'none' : 'origin')}
-                  className="px-2 py-1.5 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
+                  className="shrink-0 px-2.5 py-1.5 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
                   style={{
                     backgroundColor: pickMode === 'origin' ? 'var(--gp-accent)' : 'var(--gp-bg-surface)',
                     color: pickMode === 'origin' ? 'var(--gp-text-inverse)' : 'var(--gp-text-secondary)',
@@ -253,12 +256,12 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <select
                   aria-label="Select Target Node T"
                   value={customDestId}
                   onChange={(e) => onCustomDestChange(e.target.value)}
-                  className="flex-1 px-2 py-1.5 rounded text-xs"
+                  className="flex-1 min-w-0 w-full truncate px-2 py-1.5 rounded text-xs"
                   style={{
                     backgroundColor: 'var(--gp-bg-surface)',
                     border: '1px solid var(--gp-border-default)',
@@ -274,7 +277,7 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() => onSetPickMode(pickMode === 'destination' ? 'none' : 'destination')}
-                  className="px-2 py-1.5 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
+                  className="shrink-0 px-2.5 py-1.5 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
                   style={{
                     backgroundColor: pickMode === 'destination' ? 'var(--gp-success)' : 'var(--gp-bg-surface)',
                     color: pickMode === 'destination' ? 'var(--gp-text-inverse)' : 'var(--gp-text-secondary)',
@@ -1174,6 +1177,37 @@ export const AlgorithmInspector: React.FC<AlgorithmInspectorProps> = ({
                 <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--gp-success)' }} />
                 Clear Congestion & Re-Evaluate Memory
               </button>
+
+              {/* Live TomTom 2-Hop Real-World Traffic Sync */}
+              <div
+                className="pt-2 mt-2 border-t gp-divider space-y-1.5"
+              >
+                <button
+                  type="button"
+                  disabled={tomtomSyncing}
+                  onClick={async () => {
+                    setTomtomSyncing(true);
+                    setTomtomMsg(null);
+                    try {
+                      const res = await syncTomTomLive();
+                      setTomtomMsg(`Synced ${res.applied} Jaipur roads (${res.fromApi} live TomTom API, ${res.fromCache} cached).`);
+                    } catch (err) {
+                      setTomtomMsg(err instanceof Error ? err.message : 'TomTom sync failed');
+                    } finally {
+                      setTomtomSyncing(false);
+                    }
+                  }}
+                  className="w-full gp-btn-primary px-2.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>{tomtomSyncing ? 'Syncing Live TomTom…' : 'Sync Live TomTom 2-Hop Traffic'}</span>
+                </button>
+                {tomtomMsg && (
+                  <p className="text-[11px] leading-snug" style={{ color: 'var(--gp-text-secondary)' }}>
+                    {tomtomMsg}
+                  </p>
+                )}
+              </div>
             </section>
 
             <section className="space-y-2">

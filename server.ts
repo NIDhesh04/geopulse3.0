@@ -1,9 +1,11 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GeoPulseAvEngine } from './src/simulation/avEngine.ts';
 import { GeoPulseStore } from './src/server/store.ts';
+import { TomTomTrafficService } from './src/server/tomtomFeed.ts';
 import { AV_SCENARIOS, getAvScenarioById } from './src/simulation/avScenarios.ts';
 import {
   MODEL_METADATA,
@@ -33,6 +35,7 @@ async function startServer() {
 
   const store = new GeoPulseStore();
   const engine = new GeoPulseAvEngine(store);
+  const tomtom = new TomTomTrafficService();
 
   app.get('/api/v1/health', (_req, res) => {
     res.json({
@@ -60,6 +63,56 @@ async function startServer() {
     res.json({
       comparisons: store.listComparisons(20),
     });
+  });
+
+  app.get('/api/v1/telemetry/tomtom/status', (_req, res) => {
+    res.json(tomtom.getStatus());
+  });
+
+  app.post('/api/v1/telemetry/tomtom/sync', async (req, res) => {
+    try {
+      const runId = req.body?.runId ? String(req.body.runId) : engine.getActiveRunId() ?? undefined;
+      const fullSnap = engine.getSnapshot(runId, true);
+      if (!fullSnap) {
+        res.status(404).json({ error: 'No active run found' });
+        return;
+      }
+
+      // Select active 2-hop corridor + next planned route roads (capped to protect free-tier quota)
+      const rMap = new Map(fullSnap.roads.map((r) => [r.id, r]));
+      const candidateIds = new Set<string>([
+        ...(fullSnap.vehicle.routeRoadIds.slice(0, 6)),
+        ...(fullSnap.latestDecision?.twoHopWindow.hop1RoadIds.slice(0, 6) ?? []),
+        ...(fullSnap.latestDecision?.twoHopWindow.hop2RoadIds.slice(0, 4) ?? []),
+      ]);
+      const targetRoads = [...candidateIds]
+        .map((id) => rMap.get(id))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+      const fetched = await tomtom.fetchCorridorUpdates(targetRoads);
+      if (fetched.updates.length === 0) {
+        res.status(502).json({
+          error: tomtom.getStatus().lastError ?? 'No live readings returned from TomTom',
+          status: tomtom.getStatus(),
+        });
+        return;
+      }
+
+      const ingested = engine.ingestEdgeTelemetry(runId, fetched.updates, 'tomtom-live-api');
+      res.json({
+        applied: ingested.applied,
+        fromApi: fetched.fromApi,
+        fromCache: fetched.fromCache,
+        errors: fetched.errors,
+        status: tomtom.getStatus(),
+        snapshot: ingested.snapshot,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'TomTom live sync failed',
+        status: tomtom.getStatus(),
+      });
+    }
   });
 
   app.post('/api/v1/telemetry/edge-updates', (req, res) => {

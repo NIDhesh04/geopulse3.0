@@ -1078,7 +1078,15 @@ export class GeoPulseAvEngine {
 
   public getHistory(runId: string): AvRunSnapshot[] {
     const run = this.runs.get(runId);
-    return run ? run.history.map((h) => structuredClone(h)) : [];
+    if (!run) return [];
+    // Return slim history frames (last 20) without duplicating full road/decision graphs so JSON stays <50 KB
+    return run.history.slice(-20).map((h) => ({
+      ...h,
+      junctions: [],
+      roads: [],
+      decisionHistory: [],
+      latestDecision: null,
+    }));
   }
 
   private syncRoadCostsWithSeasonalModel(roads: RoadSegment[], config: AvRunConfig, currentClockSec: number) {
@@ -2541,8 +2549,14 @@ export class GeoPulseAvEngine {
     if (snap.kpiHistory.length > 180) snap.kpiHistory.shift();
 
     const projected = projectCorridorSnapshot(snap);
-    run.history.push(projected);
-    if (run.history.length > 120) run.history.shift();
+    run.history.push({
+      ...projected,
+      junctions: [],
+      roads: [],
+      decisionHistory: [],
+      latestDecision: null,
+    });
+    if (run.history.length > 25) run.history.shift();
 
     return projected;
   }
