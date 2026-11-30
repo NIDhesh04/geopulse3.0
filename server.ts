@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { GeoPulseAvEngine } from './src/simulation/avEngine.ts';
 import { GeoPulseStore } from './src/server/store.ts';
@@ -32,6 +33,29 @@ const isProd = process.env.NODE_ENV === 'production' || process.env.npm_lifecycl
 async function startServer() {
   const app = express();
   app.use(express.json());
+
+  // Zero-dependency gzip compression for JSON API responses > 1 KB (~80-85% smaller on Render)
+  app.use((req, res, next) => {
+    const accept = String(req.headers['accept-encoding'] ?? '');
+    if (!accept.includes('gzip') || req.path.endsWith('/stream')) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const payload = JSON.stringify(body);
+      if (payload.length < 1024) {
+        return origJson(body);
+      }
+      const compressed = zlib.gzipSync(payload, { level: 4 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.send(compressed);
+    }) as typeof res.json;
+    next();
+  });
 
   const store = new GeoPulseStore();
   const engine = new GeoPulseAvEngine(store);

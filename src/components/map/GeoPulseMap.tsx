@@ -120,6 +120,10 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const avMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const avPuckRef = useRef<HTMLDivElement | null>(null);
+  const avRingRef = useRef<HTMLDivElement | null>(null);
+  const lastGeoKeyRef = useRef<string>('');
   const [mapReady, setMapReady] = useState(false);
   const [webglFallback, setWebglFallback] = useState(false);
   const [is3D, setIs3D] = useState(layers.showBuildings3D);
@@ -563,6 +567,11 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
         if (extractTimerRef.current !== null) window.clearTimeout(extractTimerRef.current);
         markersRef.current.forEach((m) => m.remove());
         markersRef.current = [];
+        avMarkerRef.current?.remove();
+        avMarkerRef.current = null;
+        avPuckRef.current = null;
+        avRingRef.current = null;
+        lastGeoKeyRef.current = '';
         map.remove();
         mapRef.current = null;
         setMapReady(false);
@@ -695,12 +704,103 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
     }
   }, [theme, is3D, layers, mapReady, cockpitMode]);
 
-  // Push live snapshot geometry, 2-hop window, ML/Live route split, and HTML markers
+  // Push live snapshot geometry, 2-hop window, ML/Live route split, and HTML markers.
+  // Fast path on mid-road ticks: only update AV marker position/heading & trail (avoids rebuilding 11 GeoJSON sources + DOM).
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
 
+    const setSrc = (id: string, data: unknown) => {
+      const s = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+      s?.setData(data as Parameters<maplibregl.GeoJSONSource['setData']>[0]);
+    };
+
+    // Always update live trail + persistent AV puck marker smoothly
+    setSrc('trail', {
+      type: 'FeatureCollection',
+      features:
+        snapshot.vehicle.trail.length > 1
+          ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: snapshot.vehicle.trail } }]
+          : [],
+    });
+
+    const ringColor =
+      snapshot.status === 'STOPPED_BLOCKED'
+        ? '#ef4444'
+        : snapshot.status === 'BACKTRACKING'
+        ? '#fbbf24'
+        : '#38bdf8';
+    const puckBg =
+      snapshot.status === 'BACKTRACKING' ? '#d97706' : snapshot.status === 'STOPPED_BLOCKED' ? '#dc2626' : '#0284c7';
+
+    if (!avMarkerRef.current) {
+      const avEl = document.createElement('div');
+      avEl.style.position = 'relative';
+      avEl.style.width = cockpitMode ? '44px' : '34px';
+      avEl.style.height = cockpitMode ? '44px' : '34px';
+      avEl.style.display = 'flex';
+      avEl.style.alignItems = 'center';
+      avEl.style.justifyContent = 'center';
+
+      const ring = document.createElement('div');
+      ring.className = 'gp-vehicle-pulse';
+      ring.style.position = 'absolute';
+      ring.style.inset = '0';
+      ring.style.borderRadius = '999px';
+      ring.style.border = `2.5px solid ${ringColor}`;
+      avEl.appendChild(ring);
+      avRingRef.current = ring;
+
+      const puck = document.createElement('div');
+      puck.style.width = cockpitMode ? '32px' : '24px';
+      puck.style.height = cockpitMode ? '32px' : '24px';
+      puck.style.borderRadius = '999px';
+      puck.style.backgroundColor = puckBg;
+      puck.style.border = '2px solid #ffffff';
+      puck.style.display = 'flex';
+      puck.style.alignItems = 'center';
+      puck.style.justifyContent = 'center';
+      puck.style.transform = `rotate(${headingUp ? 0 : snapshot.vehicle.headingDeg}deg)`;
+      puck.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="white"><path d="M12 2L19 21L12 17L5 21L12 2Z"/></svg>';
+      avEl.appendChild(puck);
+      avPuckRef.current = puck;
+
+      avMarkerRef.current = new maplibregl.Marker({ element: avEl })
+        .setLngLat([snapshot.vehicle.lng, snapshot.vehicle.lat])
+        .addTo(map);
+    } else {
+      avMarkerRef.current.setLngLat([snapshot.vehicle.lng, snapshot.vehicle.lat]);
+      if (avRingRef.current) avRingRef.current.style.borderColor = ringColor;
+      if (avPuckRef.current) {
+        avPuckRef.current.style.backgroundColor = puckBg;
+        avPuckRef.current.style.transform = `rotate(${headingUp ? 0 : snapshot.vehicle.headingDeg}deg)`;
+      }
+    }
+
+    // Only rebuild heavy road/junction GeoJSON sources & badge markers when topology/decision/faults change
     const dec = snapshot.latestDecision;
+    let anomalySig = 0;
+    for (const r of snapshot.roads) {
+      if (r.closed) anomalySig += 10007;
+      else if (r.liveExtraDelaySec >= 40) anomalySig += r.liveExtraDelaySec;
+      else if (r.edgeServerStale) anomalySig += 13;
+    }
+    const geoKey = [
+      snapshot.runId,
+      dec?.stepNumber ?? 0,
+      snapshot.status,
+      snapshot.vehicle.currentJunctionId,
+      snapshot.vehicle.routeRoadIds.length,
+      snapshot.suppressedEdges.length,
+      anomalySig,
+      selectedRoadId ?? '',
+      selectedJunctionId ?? '',
+    ].join('|');
+
+    if (geoKey === lastGeoKeyRef.current) return;
+    lastGeoKeyRef.current = geoKey;
+
     const hop1Set = new Set(dec?.twoHopWindow.hop1RoadIds ?? []);
     const hop2Set = new Set(dec?.twoHopWindow.hop2RoadIds ?? []);
     const windowJunctionSet = new Set(dec?.twoHopWindow.coveredJunctionIds ?? []);
@@ -710,8 +810,9 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
     // Determine which route edges are inside fresh 2-hop live window vs ML seasonal model
     const routeLiveIds = new Set<string>();
     const routeMlIds = new Set<string>();
+    const roadById = new Map(snapshot.roads.map((r) => [r.id, r]));
     for (const rid of snapshot.vehicle.routeRoadIds) {
-      const r = snapshot.roads.find((x) => x.id === rid);
+      const r = roadById.get(rid);
       const inWindow = hop1Set.has(rid) || hop2Set.has(rid);
       const stale = r ? r.edgeServerStale || r.edgeServerAgeSec > snapshot.config.staleThresholdSec : false;
       if (inWindow && !stale) routeLiveIds.add(rid);
@@ -741,11 +842,6 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
       })),
     });
 
-    const setSrc = (id: string, data: unknown) => {
-      const s = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
-      s?.setData(data as Parameters<maplibregl.GeoJSONSource['setData']>[0]);
-    };
-
     setSrc('roads', makeLines(() => true));
     setSrc('closedRoads', makeLines((r) => r.closed));
     setSrc('hop1Roads', makeLines((r) => hop1Set.has(r.id) && !r.closed && !r.edgeServerStale));
@@ -763,13 +859,6 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
     setSrc('routeLive', makeLines((r) => routeLiveIds.has(r.id)));
     setSrc('routeMl', makeLines((r) => routeMlIds.has(r.id)));
     setSrc('altRoute', makeLines((r) => altSet.has(r.id) && !routeSet.has(r.id)));
-    setSrc('trail', {
-      type: 'FeatureCollection',
-      features:
-        snapshot.vehicle.trail.length > 1
-          ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: snapshot.vehicle.trail } }]
-          : [],
-    });
 
     setSrc('junctions', {
       type: 'FeatureCollection',
@@ -796,7 +885,7 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
       }),
     });
 
-    // Rebuild concise HTML markers: AV-01 chevron, S origin, T target, and active anomaly callouts
+    // Rebuild concise HTML badge markers: S origin, T target, and active anomaly callouts
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
@@ -835,49 +924,6 @@ export const GeoPulseMap: React.FC<GeoPulseMapProps> = ({
         labeledSpikes.add(r.from);
       }
     }
-
-    // Autonomous Vehicle marker puck
-    const avEl = document.createElement('div');
-    avEl.style.position = 'relative';
-    avEl.style.width = cockpitMode ? '44px' : '34px';
-    avEl.style.height = cockpitMode ? '44px' : '34px';
-    avEl.style.display = 'flex';
-    avEl.style.alignItems = 'center';
-    avEl.style.justifyContent = 'center';
-
-    const ring = document.createElement('div');
-    ring.className = 'gp-vehicle-pulse';
-    ring.style.position = 'absolute';
-    ring.style.inset = '0';
-    ring.style.borderRadius = '999px';
-    ring.style.border = `2.5px solid ${
-      snapshot.status === 'STOPPED_BLOCKED'
-        ? '#ef4444'
-        : snapshot.status === 'BACKTRACKING'
-        ? '#fbbf24'
-        : '#38bdf8'
-    }`;
-    avEl.appendChild(ring);
-
-    const puck = document.createElement('div');
-    puck.style.width = cockpitMode ? '32px' : '24px';
-    puck.style.height = cockpitMode ? '32px' : '24px';
-    puck.style.borderRadius = '999px';
-    puck.style.backgroundColor =
-      snapshot.status === 'BACKTRACKING' ? '#d97706' : snapshot.status === 'STOPPED_BLOCKED' ? '#dc2626' : '#0284c7';
-    puck.style.border = '2px solid #ffffff';
-    puck.style.display = 'flex';
-    puck.style.alignItems = 'center';
-    puck.style.justifyContent = 'center';
-    puck.style.transform = `rotate(${headingUp ? 0 : snapshot.vehicle.headingDeg}deg)`;
-    puck.innerHTML =
-      '<svg width="14" height="14" viewBox="0 0 24 24" fill="white"><path d="M12 2L19 21L12 17L5 21L12 2Z"/></svg>';
-    avEl.appendChild(puck);
-
-    const avMarker = new maplibregl.Marker({ element: avEl })
-      .setLngLat([snapshot.vehicle.lng, snapshot.vehicle.lat])
-      .addTo(map);
-    markersRef.current.push(avMarker);
   }, [snapshot, selectedRoadId, selectedJunctionId, mapReady, cockpitMode, headingUp]);
 
   // Animate moving traffic particles

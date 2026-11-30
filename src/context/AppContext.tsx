@@ -78,6 +78,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const activeRunIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
+  const stepInFlightRef = useRef(false);
 
   const setTheme = useCallback((mode: ThemeMode) => {
     setThemeState(mode);
@@ -180,12 +181,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       runId,
       ({ event, snapshot: nextSnap }) => {
         setEvents((prev) => (prev.some((e) => e.seq === event.seq) ? prev : [...prev, event]));
-        lastSeqRef.current = Math.max(lastSeqRef.current, nextSnap.seq);
-        setSnapshot(nextSnap);
+        // Skip duplicate full-state render if POST /step already applied this seq
+        if (nextSnap.seq > lastSeqRef.current) {
+          lastSeqRef.current = nextSnap.seq;
+          setSnapshot(nextSnap);
+        }
         setHistory((prev) => {
           const last = prev[prev.length - 1];
           if (last && last.tick === nextSnap.tick && last.seq === nextSnap.seq) return prev;
-          return [...prev.slice(-240), nextSnap];
+          return [...prev.slice(-60), nextSnap];
         });
       },
       (status) => setConnectionHealth(status)
@@ -200,42 +204,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const step1s = useCallback(async () => {
     const runId = activeRunIdRef.current;
-    if (!runId) return;
+    if (!runId || stepInFlightRef.current) return;
+    stepInFlightRef.current = true;
     try {
       const nextSnap = await simulationClient.stepRun(runId);
-      setSnapshot(nextSnap);
       lastSeqRef.current = Math.max(lastSeqRef.current, nextSnap.seq);
-      await refreshEventsForRun(runId);
+      setSnapshot(nextSnap);
       if (nextSnap.status === 'COMPLETED' || nextSnap.status === 'STOPPED_BLOCKED') {
         setIsPlaying(false);
       }
     } catch (err) {
       setIsPlaying(false);
       setSimError(err instanceof Error ? err.message : 'Step failed');
+    } finally {
+      stepInFlightRef.current = false;
     }
-  }, [refreshEventsForRun]);
+  }, []);
 
   const stepToNextJunction = useCallback(async () => {
     const runId = activeRunIdRef.current;
-    if (!runId) return;
+    if (!runId || stepInFlightRef.current) return;
     setIsPlaying(false);
+    stepInFlightRef.current = true;
     try {
       const nextSnap = await simulationClient.stepToNextJunction(runId);
-      setSnapshot(nextSnap);
       lastSeqRef.current = Math.max(lastSeqRef.current, nextSnap.seq);
+      setSnapshot(nextSnap);
       await refreshEventsForRun(runId);
     } catch (err) {
       setSimError(err instanceof Error ? err.message : 'Step to junction failed');
+    } finally {
+      stepInFlightRef.current = false;
     }
   }, [refreshEventsForRun]);
 
+  // Sequential playback loop: waits for each step to finish before scheduling the next
+  // so slow networks / Render free-tier latency never stack concurrent requests.
   useEffect(() => {
     if (!isPlaying) return;
-    const ms = Math.max(150, Math.round(1000 / playSpeed));
-    const timer = window.setInterval(() => {
-      void step1s();
-    }, ms);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timerId: number | null = null;
+    const targetIntervalMs = Math.max(180, Math.round(1000 / playSpeed));
+
+    const runLoop = async () => {
+      const started = performance.now();
+      await step1s();
+      if (cancelled) return;
+      const elapsed = performance.now() - started;
+      const nextDelay = Math.max(40, targetIntervalMs - elapsed);
+      timerId = window.setTimeout(runLoop, nextDelay);
+    };
+
+    timerId = window.setTimeout(runLoop, 60);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [isPlaying, playSpeed, step1s]);
 
   const createRun = useCallback(

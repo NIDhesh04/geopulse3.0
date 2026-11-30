@@ -363,6 +363,37 @@ interface MovementDijkstraResult {
   edgeEvaluations: EdgeEvaluation[];
 }
 
+interface CachedGraphIndex {
+  jMap: Map<string, JunctionNode>;
+  rMap: Map<string, RoadSegment>;
+  adj: Map<string, RoadSegment[]>;
+}
+
+const graphIndexCache = new WeakMap<RoadSegment[], CachedGraphIndex>();
+
+function getCachedGraphIndex(junctions: JunctionNode[], roads: RoadSegment[]): CachedGraphIndex {
+  const existing = graphIndexCache.get(roads);
+  if (existing && existing.jMap.size === junctions.length && existing.rMap.size === roads.length) {
+    return existing;
+  }
+  const jMap = new Map<string, JunctionNode>();
+  for (const j of junctions) jMap.set(j.id, j);
+  const rMap = new Map<string, RoadSegment>();
+  const adj = new Map<string, RoadSegment[]>();
+  for (const r of roads) {
+    rMap.set(r.id, r);
+    let list = adj.get(r.from);
+    if (!list) {
+      list = [];
+      adj.set(r.from, list);
+    }
+    list.push(r);
+  }
+  const entry = { jMap, rMap, adj };
+  graphIndexCache.set(roads, entry);
+  return entry;
+}
+
 /**
  * Movement-Aware Time-Dependent Dijkstra over routing states (junctionId, incomingRoadId).
  * Combines fresh live 2-hop edge-server costs with pretrained seasonal ML model predictions
@@ -385,14 +416,7 @@ function runMovementAwareDijkstra(opts: DijkstraRunOptions): MovementDijkstraRes
     mlFutureSurgeByRoadId,
   } = opts;
 
-  const jMap = new Map(junctions.map((j) => [j.id, j]));
-  const rMap = new Map(roads.map((r) => [r.id, r]));
-  const adj = new Map<string, RoadSegment[]>();
-  for (const r of roads) {
-    const list = adj.get(r.from) ?? [];
-    list.push(r);
-    adj.set(r.from, list);
-  }
+  const { jMap, rMap, adj } = getCachedGraphIndex(junctions, roads);
 
   const makeKey = (jId: string, inRoadId: string | null) => `${jId}|${inRoadId ?? 'START'}`;
   const startKey = makeKey(anchorJunctionId, incomingRoadId);
@@ -2356,8 +2380,7 @@ export class GeoPulseAvEngine {
       for (const rid of snap.latestDecision.twoHopWindow.hop2RoadIds) activeRoadIds.add(rid);
     }
 
-    const rMap = new Map(snap.roads.map((r) => [r.id, r]));
-    const jMap = new Map(snap.junctions.map((j) => [j.id, j]));
+    const { rMap, jMap } = getCachedGraphIndex(snap.junctions, snap.roads);
     const activeJunctionIds = new Set<string>([snap.vehicle.currentJunctionId, snap.destinationJunctionId]);
     const activeRoadsToSync: RoadSegment[] = [];
 
