@@ -3,9 +3,10 @@ import { useApp } from '../../context/AppContext';
 
 const NAV_LINKS = [
   { path: '/', label: 'Live Simulator', mobileLabel: 'Simulator' },
-  { path: '/cockpit', label: '3D Cockpit', mobileLabel: '3D Cockpit' },
+  { path: '/cockpit', label: '3D Cockpit', mobileLabel: 'Cockpit' },
   { path: '/compare', label: 'A/B Compare', mobileLabel: 'Compare' },
   { path: '/model', label: 'ML Model', mobileLabel: 'ML Model' },
+  { path: '/algo', label: 'Algo Lab', mobileLabel: 'Algo Lab' },
 ];
 
 export const TopNavBar: React.FC = () => {
@@ -67,9 +68,9 @@ export const TopNavBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Mobile Nav Row: All 4 pages always visible & tappable without clipping */}
+      {/* Mobile Nav Row: All 5 pages always visible & tappable without clipping */}
       <nav
-        className="md:hidden grid grid-cols-4 gap-1 px-2 py-1.5 border-t gp-divider"
+        className="md:hidden grid grid-cols-5 gap-1 px-2 py-1.5 border-t gp-divider"
         aria-label="Mobile navigation"
       >
         {NAV_LINKS.map((item) => {

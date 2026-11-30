@@ -4,6 +4,7 @@ import { SimulatorPage } from './pages/SimulatorPage';
 import { CockpitPage } from './pages/CockpitPage';
 import { CompareLabPage } from './pages/CompareLabPage';
 import { ModelExplorerPage } from './pages/ModelExplorerPage';
+import { AlgoVisualizerPage } from './pages/AlgoVisualizerPage';
 
 const AppRouter: React.FC = () => {
   const { route, togglePlay, step1s, stepToNextJunction, cycleTheme } = useApp();
@@ -35,6 +36,7 @@ const AppRouter: React.FC = () => {
   if (route === '/cockpit') return <CockpitPage />;
   if (route === '/compare') return <CompareLabPage />;
   if (route === '/model') return <ModelExplorerPage />;
+  if (route === '/algo') return <AlgoVisualizerPage />;
   return <SimulatorPage />;
 };
 
